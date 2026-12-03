@@ -69,14 +69,20 @@ e2e/                                End-to-end tests (*.spec.ts)
 src/
   app/
     api/auth/[...nextauth]/route.ts Auth.js endpoints
-    page.tsx                        Sign-in and connection status
+    page.tsx                        Home: sign-in, create a room, join with a code, your current seat
+    rooms/[code]/                   Room page: code, members, join and leave
     socket-status.tsx               Client component that opens the socket
+  components/                       Shared UI: button styles, the code field, submit buttons
   auth.ts                           Auth.js config (guest sign-in)
   db/schema.ts                      Database tables
   db/index.ts                       Drizzle client
   lib/socket.ts                     Browser Socket.IO client
   lib/redis.ts                      Redis client (server only)
+  lib/room-code.ts                  Room code alphabet, normalizing and checking (browser-safe)
   server/io.ts                      Shares the Socket.IO server with Server Actions (getIo)
+  server/rooms.ts                   Rooms and seats: create, join, leave, the join rate limit
+  server/room-code.ts               Generates room codes (crypto.randomInt)
+  server/actions/rooms.ts           Server Actions the pages call: create, join, leave
 drizzle/                            Generated SQL migrations
 docs/intent.MD                      What we're building and why
 docs/roadmap.md                     Milestones and their order

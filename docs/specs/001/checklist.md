@@ -22,21 +22,21 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 1: Rooms and seats
 
-- [ ] **db:** Add `rooms` and `room_members`, with the partial unique index on open room codes, the partial unique index on open seats per player, and the open-seat index per room.
-- [ ] **db:** Generate the migration and apply it to the development and test databases.
-- [ ] **backend:** Room code generation (`crypto.randomInt`, 31-character alphabet) and code normalization, with unit tests.
-- [ ] **backend:** `createRoom`, `joinRoom`, `leaveRoom` and `currentSeat` in `src/server/rooms.ts`, with integration tests.
-- [ ] **backend:** Integration test: two players race for the last seat, and exactly one gets it.
-- [ ] **backend:** Integration test: a player with a seat can't create or join another room.
-- [ ] **backend:** Integration test: the room closes when its last seat frees, and its code stops working.
-- [ ] **backend:** Limit failed join attempts to 10 per minute per player, in Redis, with a test.
-- [ ] **backend:** Server Actions for create, join and leave in `src/server/actions/rooms.ts`.
-- [ ] **frontend:** Home page: the signed-out, no-seat and seated states, and join errors under the field announced to screen readers.
-- [ ] **frontend:** Room page `/rooms/[code]`: header with code, copy button and Leave, and the member list with the room master badge.
-- [ ] **frontend:** Room page: **Join this room** without a seat, sign in first when signed out, and "This room doesn't exist or has closed".
-- [ ] **frontend:** End-to-end tests: create a room, join with a lowercase code with a space, room full, leave.
-- [ ] **qa:** Run the gates.
-- [ ] **user:** Check AC-01, AC-03, AC-04, AC-10 and AC-11 by hand, and approve moving to phase 2.
+- [x] **db:** Add `rooms` and `room_members`, with the partial unique index on open room codes, the partial unique index on open seats per player, and the open-seat index per room.
+- [x] **db:** Generate the migration and apply it to the development and test databases.
+- [x] **backend:** Room code generation (`crypto.randomInt`, 31-character alphabet) and code normalization, with unit tests.
+- [x] **backend:** `createRoom`, `joinRoom`, `leaveRoom` and `currentSeat` in `src/server/rooms.ts`, with integration tests.
+- [x] **backend:** Integration test: two players race for the last seat, and exactly one gets it.
+- [x] **backend:** Integration test: a player with a seat can't create or join another room.
+- [x] **backend:** Integration test: the room closes when its last seat frees, and its code stops working.
+- [x] **backend:** Limit failed join attempts to 10 per minute per player, in Redis, with a test.
+- [x] **backend:** Server Actions for create, join and leave in `src/server/actions/rooms.ts`.
+- [x] **frontend:** Home page: the signed-out, no-seat and seated states, and join errors under the field announced to screen readers.
+- [x] **frontend:** Room page `/rooms/[code]`: header with code, copy button and Leave, and the member list with the room master badge.
+- [x] **frontend:** Room page: **Join this room** without a seat, sign in first when signed out, and "This room doesn't exist or has closed".
+- [x] **frontend:** End-to-end tests: create a room, join with a lowercase code with a space, room full, leave.
+- [x] **qa:** Run the gates.
+- [x] **user:** Check AC-01, AC-03, AC-04, AC-10 and AC-11 by hand, and approve moving to phase 2.
 
 ## Phase 2: Live presence and reconnecting
 
@@ -51,7 +51,7 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 - [ ] **frontend:** Online and away as text with a matching dot.
 - [ ] **frontend:** "Reconnecting…" banner, and `room:enter` again on reconnect.
 - [ ] **frontend:** End-to-end test: two players see each other online, and a leave shows up right away.
-- [ ] **qa:** Run the gates.
+- [x] **qa:** Run the gates.
 - [ ] **user:** Check AC-02, AC-07, AC-08, AC-09 and AC-12 by hand, and approve moving to phase 3.
 
 ## Phase 3: Chat
@@ -65,7 +65,7 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 - [ ] **frontend:** Sending: pending, confirmed, or "Not sent" with the reason and a retry button.
 - [ ] **frontend:** Small screens: members above the chat, the message box kept at the bottom, nothing scrolls sideways at 360px.
 - [ ] **frontend:** End-to-end test: two players chat and see the same order.
-- [ ] **qa:** Run the gates.
+- [x] **qa:** Run the gates.
 - [ ] **user:** Check AC-05, AC-06 and AC-13 by hand.
 
 ## Phase 4: Documentation
@@ -88,15 +88,15 @@ Only the user checks these. Use two or more browsers, one in a private window.
 
 - [ ] AC-01: Create a room
 - [ ] AC-02: Join with a messy code, both see each other online
-- [ ] AC-03: Unknown code
-- [ ] AC-04: Room full
+- [x] AC-03: Unknown code
+- [x] AC-04: Room full
 - [ ] AC-05: Chat order and length limits
 - [ ] AC-06: Reload keeps the seat and the last 50 messages
 - [ ] AC-07: Away, and the 2-minute grace
 - [ ] AC-08: Leave
 - [ ] AC-09: The room closes
-- [ ] AC-10: One seat at a time
-- [ ] AC-11: Join from the room's URL
+- [x] AC-10: One seat at a time
+- [x] AC-11: Join from the room's URL
 - [ ] AC-12: Server restart
 - [ ] AC-13: Chat rate limit
 - [ ] AC-14: Keyboard only, online and away without color
