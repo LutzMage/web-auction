@@ -70,17 +70,20 @@ src/
   app/
     api/auth/[...nextauth]/route.ts Auth.js endpoints
     page.tsx                        Home: sign-in, create a room, join with a code, your current seat
-    rooms/[code]/                   Room page: code, members, join and leave
+    rooms/[code]/                   Room page: code, live members (member-list.tsx), join and leave
     socket-status.tsx               Client component that opens the socket
   components/                       Shared UI: button styles, the code field, submit buttons
   auth.ts                           Auth.js config (guest sign-in)
   db/schema.ts                      Database tables
   db/index.ts                       Drizzle client
-  lib/socket.ts                     Browser Socket.IO client
+  lib/events.ts                     Socket.IO event names, payload types and Zod schemas, shared by server and pages
+  lib/socket.ts                     Browser Socket.IO client, typed with lib/events.ts
   lib/redis.ts                      Redis client (server only)
   lib/room-code.ts                  Room code alphabet, normalizing and checking (browser-safe)
   server/io.ts                      Shares the Socket.IO server with Server Actions (getIo)
   server/rooms.ts                   Rooms and seats: create, join, leave, the join rate limit
+  server/presence.ts                room:enter, online and away, broadcasts, the grace sweep
+  server/grace.ts                   2-minute grace deadlines (a Redis sorted set)
   server/room-code.ts               Generates room codes (crypto.randomInt)
   server/actions/rooms.ts           Server Actions the pages call: create, join, leave
 drizzle/                            Generated SQL migrations
@@ -96,6 +99,8 @@ docs/design-guidelines.md           The look (Candy pop): colors, type, componen
 - When a socket connects, the server asks Auth.js (`/api/auth/session`) whose cookie it carries and stores the player on `socket.data.user`. Pages and sockets share one answer to "who is this?".
 - Socket.IO listens on `/socket.io/`. Next.js only handles WebSocket requests that match one of its routes, so don't add a page that matches that path, such as a catch-all route at the root.
 - Next.js bundles Server Actions and route handlers apart from `server.ts`, so importing the Socket.IO server would give them a second, empty copy. `server.ts` stores it on `globalThis` instead, and server code gets it with `getIo()` from `src/server/io.ts`. The database client is kept on `globalThis` the same way, so reloads don't open new pools.
+- Presence: a player is online while one of their sockets has sent `room:enter` and sits in the room's Socket.IO room. When their last socket drops, the seat is held for 2 minutes: the deadline goes into a Redis sorted set, and `server.ts` checks it every 5 seconds and frees expired seats. On start it gives every open seat a deadline it doesn't already have, because a restart skips the disconnect handlers.
+- Tests use Redis database 1, so the dev server's grace check can't touch their entries.
 - `server.ts` reads `.env` before anything else loads, so code it imports can use `DATABASE_URL` and `REDIS_URL` right away. Keep those variables in `.env`, not `.env.local`.
 
 ## Deploying

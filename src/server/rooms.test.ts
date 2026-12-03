@@ -24,7 +24,7 @@ async function newRoom(seated = 1) {
   const [master, ...others] = await newPlayers(seated);
   const created = await createRoom(master);
   if (!created.ok) throw new Error("setup: createRoom failed");
-  for (const id of others) expect(await joinRoom(id, created.code)).toEqual({ ok: true, code: created.code });
+  for (const id of others) expect(await joinRoom(id, created.code)).toMatchObject({ ok: true, code: created.code });
   return { code: created.code, master, others };
 }
 
@@ -41,7 +41,7 @@ describe("createRoom", () => {
   test("gives the creator the first seat and the room master badge", async () => {
     const [player] = await newPlayers(1);
     const result = await createRoom(player);
-    expect(result).toEqual({ ok: true, code: expect.stringMatching(/^[2-9A-HJKMNP-Z]{6}$/) });
+    expect(result).toMatchObject({ ok: true, code: expect.stringMatching(/^[2-9A-HJKMNP-Z]{6}$/) });
     const { code } = result as { code: string };
 
     const room = await getOpenRoom(code);
@@ -79,7 +79,7 @@ describe("joinRoom", () => {
     const [player] = await newPlayers(1);
     const messy = `${code.slice(0, 3).toLowerCase()} -${code.slice(3)}`;
 
-    expect(await joinRoom(player, messy)).toEqual({ ok: true, code });
+    expect(await joinRoom(player, messy)).toMatchObject({ ok: true, code });
     expect((await getOpenRoom(code))!.members).toEqual([
       { userId: master, name: "player 1", isMaster: true },
       { userId: player, name: "player 1", isMaster: false },
@@ -88,7 +88,7 @@ describe("joinRoom", () => {
 
   test("joining the room you sit in is a success", async () => {
     const { code, master } = await newRoom();
-    expect(await joinRoom(master, code)).toEqual({ ok: true, code });
+    expect(await joinRoom(master, code)).toMatchObject({ ok: true, code });
     expect(await openSeats(code)).toBe(1);
   });
 
@@ -161,7 +161,7 @@ describe("leaveRoom", () => {
   test("a player can leave and come back", async () => {
     const { code, others } = await newRoom(2);
     await leaveRoom(others[0]);
-    expect(await joinRoom(others[0], code)).toEqual({ ok: true, code });
+    expect(await joinRoom(others[0], code)).toMatchObject({ ok: true, code });
     expect(await openSeats(code)).toBe(2);
   });
 
@@ -198,7 +198,7 @@ describe("failed join limit", () => {
 
     for (let i = 0; i < 9; i++) await joinRoom(player, "ZZZZZ2");
     for (let i = 0; i < 3; i++) {
-      expect(await joinRoom(player, code)).toEqual({ ok: true, code });
+      expect(await joinRoom(player, code)).toMatchObject({ ok: true, code });
       await leaveRoom(player);
     }
     expect(await joinRoom(player, "ZZZZZ2")).toEqual({ ok: false, error: "not_found" });

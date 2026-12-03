@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { roomMembers, rooms, users } from "@/db/schema";
 import { isRoomCode, normalizeRoomCode } from "@/lib/room-code";
 import { redis } from "@/lib/redis";
+import { clearGrace, startGrace } from "./grace";
 import { generateRoomCode } from "./room-code";
 
 export type RoomView = {
@@ -13,7 +14,7 @@ export type RoomView = {
 };
 
 export type JoinError = "not_found" | "full" | "seated" | "rate_limited";
-type JoinResult = { ok: true; code: string } | { ok: false; error: JoinError };
+type JoinResult = { ok: true; code: string; roomId: string } | { ok: false; error: JoinError };
 
 const SEATS = 6;
 const FAILED_JOINS_ALLOWED = 10;
@@ -55,19 +56,42 @@ export async function getOpenRoom(input: string): Promise<RoomView | null> {
     .select({ id: rooms.id, code: rooms.code, masterId: rooms.masterId })
     .from(rooms)
     .where(and(eq(rooms.code, code), isNull(rooms.closedAt)));
-  if (!room) return null;
-  const members = await db
-    .select({ userId: roomMembers.userId, name: users.name })
-    .from(roomMembers)
-    .innerJoin(users, eq(users.id, roomMembers.userId))
-    .where(and(eq(roomMembers.roomId, room.id), isNull(roomMembers.leftAt)))
-    .orderBy(asc(roomMembers.joinedAt));
-  return { ...room, members: members.map((m) => ({ ...m, isMaster: m.userId === room.masterId })) };
+  return room ? { ...room, members: await seatedMembers(room.id) } : null;
 }
 
-export async function createRoom(userId: string): Promise<{ ok: true; code: string } | { ok: false; error: "seated" }> {
+/** Who holds a seat in the room, in seat order. */
+export function seatedMembers(roomId: string): Promise<RoomView["members"]> {
+  return db
+    .select({ userId: roomMembers.userId, name: users.name, isMaster: sql<boolean>`${users.id} = ${rooms.masterId}` })
+    .from(roomMembers)
+    .innerJoin(users, eq(users.id, roomMembers.userId))
+    .innerJoin(rooms, eq(rooms.id, roomMembers.roomId))
+    .where(and(eq(roomMembers.roomId, roomId), isNull(roomMembers.leftAt)))
+    .orderBy(asc(roomMembers.joinedAt));
+}
+
+/** Whether a code belongs to an open room, only to closed ones, or to none. */
+export async function roomCodeStatus(input: string): Promise<"open" | "closed" | null> {
+  const code = normalizeRoomCode(input);
+  if (!isRoomCode(code)) return null;
+  const found = await db.select({ closedAt: rooms.closedAt }).from(rooms).where(eq(rooms.code, code));
+  if (found.length === 0) return null;
+  return found.some((r) => r.closedAt === null) ? "open" : "closed";
+}
+
+/** Every seat held anywhere, to give each a grace deadline when the server starts. */
+export function allSeats(): Promise<{ roomId: string; userId: string }[]> {
+  return db
+    .select({ roomId: roomMembers.roomId, userId: roomMembers.userId })
+    .from(roomMembers)
+    .where(isNull(roomMembers.leftAt));
+}
+
+export async function createRoom(
+  userId: string,
+): Promise<{ ok: true; code: string; roomId: string } | { ok: false; error: "seated" }> {
   try {
-    return await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx) => {
       if (await seatOf(userId, tx)) return { ok: false, error: "seated" } as const;
       let room: { id: string; code: string } | undefined;
       // ON CONFLICT DO NOTHING rather than catching the unique violation, which would abort the transaction.
@@ -80,8 +104,11 @@ export async function createRoom(userId: string): Promise<{ ok: true; code: stri
           .returning({ id: rooms.id, code: rooms.code });
       }
       await tx.insert(roomMembers).values({ roomId: room.id, userId });
-      return { ok: true, code: room.code } as const;
+      return { ok: true, code: room.code, roomId: room.id } as const;
     });
+    // A new seat starts with the grace, so a player who never connects doesn't hold it forever.
+    if (result.ok) await startGrace(result.roomId, userId);
+    return result;
   } catch (err) {
     if (isSeatedViolation(err)) return { ok: false, error: "seated" };
     throw err;
@@ -105,10 +132,11 @@ export async function joinRoom(userId: string, input: string): Promise<JoinResul
 
 async function takeSeat(userId: string, code: string): Promise<JoinResult> {
   if (!isRoomCode(code)) return { ok: false, error: "not_found" };
+  let newSeat = false;
   try {
-    return await db.transaction(async (tx): Promise<JoinResult> => {
+    const result = await db.transaction(async (tx): Promise<JoinResult> => {
       const seat = await seatOf(userId, tx);
-      if (seat) return seat.code === code ? { ok: true, code } : { ok: false, error: "seated" };
+      if (seat) return seat.code === code ? { ok: true, code, roomId: seat.roomId } : { ok: false, error: "seated" };
 
       // The row lock serializes everyone joining or leaving this room: a second player racing for the last
       // seat waits here until the first commits, and then counts their seat. If a leave closed the room
@@ -122,21 +150,34 @@ async function takeSeat(userId: string, code: string): Promise<JoinResult> {
       if ((await seatedIn(room.id, tx)) >= SEATS) return { ok: false, error: "full" };
 
       await tx.insert(roomMembers).values({ roomId: room.id, userId });
-      return { ok: true, code };
+      newSeat = true;
+      return { ok: true, code, roomId: room.id };
     });
+    // Only for a new seat: a player already sitting here may be online, and a deadline would end their stay.
+    if (result.ok && newSeat) await startGrace(result.roomId, userId);
+    return result;
   } catch (err) {
     if (isSeatedViolation(err)) return { ok: false, error: "seated" };
     throw err;
   }
 }
 
-/** Frees the player's seat, and closes the room when it was the last one. Null when they had no seat. */
-export async function leaveRoom(userId: string): Promise<{ roomId: string; closed: boolean } | null> {
-  return db.transaction(async (tx) => {
+/**
+ * Frees the player's seat, and closes the room when it was the last one. Null when they had no seat.
+ * With `roomId`, only a seat in that room: the grace sweep must not free a seat the player took since.
+ */
+export async function leaveRoom(userId: string, roomId?: string): Promise<{ roomId: string; closed: boolean } | null> {
+  const left = await db.transaction(async (tx) => {
     const [seat] = await tx
       .update(roomMembers)
       .set({ leftAt: sql`now()` })
-      .where(and(eq(roomMembers.userId, userId), isNull(roomMembers.leftAt)))
+      .where(
+        and(
+          eq(roomMembers.userId, userId),
+          isNull(roomMembers.leftAt),
+          roomId === undefined ? undefined : eq(roomMembers.roomId, roomId),
+        ),
+      )
       .returning({ roomId: roomMembers.roomId });
     if (!seat) return null;
 
@@ -148,4 +189,6 @@ export async function leaveRoom(userId: string): Promise<{ roomId: string; close
     await tx.update(rooms).set({ closedAt: sql`now()` }).where(eq(rooms.id, seat.roomId));
     return { roomId: seat.roomId, closed: true };
   });
+  if (left) await clearGrace(left.roomId, userId);
+  return left;
 }

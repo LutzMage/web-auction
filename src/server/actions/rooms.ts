@@ -5,6 +5,8 @@ import { z } from "zod";
 import { auth } from "@/auth";
 import * as rooms from "@/server/rooms";
 import type { JoinError } from "@/server/rooms";
+import { getIo } from "@/server/io";
+import { broadcastMembers, freeSeat } from "@/server/presence";
 
 export type { JoinError };
 export type JoinState = { error?: JoinError };
@@ -30,10 +32,11 @@ export async function joinRoom(_state: JoinState, formData: FormData): Promise<J
   const userId = await playerId();
   const joined = await rooms.joinRoom(userId, CodeField.parse(formData.get("code")));
   if (!joined.ok) return { error: joined.error };
+  await broadcastMembers(getIo(), joined.roomId);
   redirect(`/rooms/${joined.code}`);
 }
 
 export async function leaveRoom(): Promise<void> {
-  await rooms.leaveRoom(await playerId());
+  await freeSeat(getIo(), await playerId());
   redirect("/");
 }

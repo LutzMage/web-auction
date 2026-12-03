@@ -9,11 +9,10 @@ import { isRoomCode, normalizeRoomCode } from "@/lib/room-code";
 import { leaveRoom } from "@/server/actions/rooms";
 import { currentSeat, getOpenRoom } from "@/server/rooms";
 import { CopyCodeButton } from "./copy-code-button";
+import { MemberList } from "./member-list";
 import { JoinRoomForm } from "./join-room-form";
 
 const card = "flex flex-col gap-4 rounded-card bg-surface p-5 shadow-card sm:p-6";
-// Seat colors by position. Full class names, so Tailwind can see them.
-const SEAT_BG = ["bg-seat-1", "bg-seat-2", "bg-seat-3", "bg-seat-4", "bg-seat-5", "bg-seat-6"];
 
 export default function RoomPage({ params }: { params: Promise<{ code: string }> }) {
   return (
@@ -114,29 +113,8 @@ async function Room({ params }: { params: Promise<{ code: string }> }) {
         </section>
       )}
 
-      <section className={card} aria-labelledby="players-heading">
-        <h2 id="players-heading" className="font-display text-lg font-semibold">
-          Players · {room.members.length} of 6
-        </h2>
-        <ul className="flex flex-col gap-3">
-          {room.members.map((m, i) => (
-            <li key={m.userId} className="flex items-center gap-3 rounded-2xl bg-surface-soft p-3">
-              {/* Decorative: the name next to it is the content. Text on seat colors is always ink. */}
-              <span
-                aria-hidden="true"
-                className={`flex size-9 shrink-0 items-center justify-center rounded-xl font-display font-bold text-ink ${SEAT_BG[i % 6]}`}
-              >
-                {m.name.charAt(0).toUpperCase()}
-              </span>
-              <span className="min-w-0 flex-1 truncate font-semibold">
-                {m.name}
-                {m.userId === me && <span className="font-normal text-ink-soft"> (you)</span>}
-              </span>
-              {m.isMaster && <span className="rounded-full bg-lemon px-3 py-1 text-sm font-semibold">Room master</span>}
-            </li>
-          ))}
-        </ul>
-      </section>
+      {/* Only seated players join the socket room; the server would answer no_seat to anyone else. */}
+      <MemberList live={seated} code={room.code} me={me} initialMembers={room.members} />
     </>
   );
 }

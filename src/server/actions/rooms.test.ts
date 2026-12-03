@@ -1,7 +1,9 @@
+import { Server } from "socket.io";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { auth } from "@/auth";
 import { db } from "@/db";
 import { users } from "@/db/schema";
+import { type AppServer, setIo } from "@/server/io";
 import { currentSeat, getOpenRoom } from "@/server/rooms";
 import { createRoom, joinRoom, leaveRoom } from "./rooms";
 
@@ -36,7 +38,15 @@ function codeForm(code: string) {
   return form;
 }
 
-beforeEach(() => vi.mocked(auth).mockReset());
+// The actions reach Socket.IO through getIo(); a server without clients is enough to see what they broadcast.
+const io: AppServer = new Server();
+setIo(io);
+const broadcastTo = vi.spyOn(io, "to");
+
+beforeEach(() => {
+  vi.mocked(auth).mockReset();
+  broadcastTo.mockClear();
+});
 
 describe("signed out", () => {
   test.each([
@@ -54,7 +64,8 @@ test("create a room, join it, leave it", async () => {
   const url = await redirectOf(createRoom());
   expect(url).toMatch(/^\/rooms\/[2-9A-HJKMNP-Z]{6}$/);
   const code = url.slice("/rooms/".length);
-  expect(await currentSeat(master)).toMatchObject({ code });
+  const { roomId, code: seatedIn } = (await currentSeat(master))!;
+  expect(seatedIn).toBe(code);
 
   // Pressing Create again with a seat lands on the room you're in.
   expect(await redirectOf(createRoom())).toBe(url);
@@ -62,10 +73,13 @@ test("create a room, join it, leave it", async () => {
   const guest = await signIn();
   expect(await redirectOf(joinRoom({}, codeForm(code.toLowerCase())))).toBe(url);
   expect(await currentSeat(guest)).toMatchObject({ code });
+  expect(broadcastTo).toHaveBeenCalledWith(`room:${roomId}`); // the others see the new member
+  broadcastTo.mockClear();
 
   expect(await redirectOf(leaveRoom())).toBe("/");
   expect(await currentSeat(guest)).toBeNull();
   expect((await getOpenRoom(code))!.members).toHaveLength(1);
+  expect(broadcastTo).toHaveBeenCalledWith(`room:${roomId}`); // and see them leave right away
 });
 
 test("a failed join returns the error and stays on the page", async () => {

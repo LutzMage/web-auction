@@ -40,19 +40,19 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 2: Live presence and reconnecting
 
-- [ ] **backend:** `src/lib/events.ts` with the `room:enter` and `room:members` names, Zod schemas and types.
-- [ ] **backend:** `room:enter` handler: check the seat, join `room:<id>`, reply with the snapshot or `not_found`, `closed` or `no_seat`.
-- [ ] **backend:** Online and away from the player's sockets in the room.
-- [ ] **backend:** Grace deadlines in a Redis sorted set: set on the last disconnect and on a new seat, cleared on connect.
-- [ ] **backend:** The 5-second sweep that frees expired seats, and fresh deadlines for open seats when the server starts.
-- [ ] **backend:** Broadcast `room:members` after every seat change (Server Actions, socket events, sweep).
-- [ ] **backend:** Tests: grace rules with a fake clock, and the socket flow from connect to `room:members`.
-- [ ] **frontend:** Room page client component: connect, send `room:enter`, render the snapshot, apply `room:members`.
-- [ ] **frontend:** Online and away as text with a matching dot.
-- [ ] **frontend:** "Reconnecting…" banner, and `room:enter` again on reconnect.
-- [ ] **frontend:** End-to-end test: two players see each other online, and a leave shows up right away.
+- [x] **backend:** `src/lib/events.ts` with the `room:enter` and `room:members` names, Zod schemas and types.
+- [x] **backend:** `room:enter` handler: check the seat, join `room:<id>`, reply with the snapshot or `not_found`, `closed` or `no_seat`.
+- [x] **backend:** Online and away from the player's sockets in the room.
+- [x] **backend:** Grace deadlines in a Redis sorted set: set on the last disconnect and on a new seat, cleared on connect.
+- [x] **backend:** The 5-second sweep that frees expired seats, and fresh deadlines for open seats when the server starts.
+- [x] **backend:** Broadcast `room:members` after every seat change (Server Actions, socket events, sweep).
+- [x] **backend:** Tests: grace rules with a fake clock, and the socket flow from connect to `room:members`.
+- [x] **frontend:** Room page client component: connect, send `room:enter`, render the snapshot, apply `room:members`.
+- [x] **frontend:** Online and away as text with a matching dot.
+- [x] **frontend:** "Reconnecting…" banner, and `room:enter` again on reconnect.
+- [x] **frontend:** End-to-end test: two players see each other online, and a leave shows up right away.
 - [x] **qa:** Run the gates.
-- [ ] **user:** Check AC-02, AC-07, AC-08, AC-09 and AC-12 by hand, and approve moving to phase 3.
+- [x] **user:** Check AC-02, AC-07, AC-08, AC-09 and AC-12 by hand, and approve moving to phase 3.
 
 ## Phase 3: Chat
 
@@ -65,7 +65,7 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 - [ ] **frontend:** Sending: pending, confirmed, or "Not sent" with the reason and a retry button.
 - [ ] **frontend:** Small screens: members above the chat, the message box kept at the bottom, nothing scrolls sideways at 360px.
 - [ ] **frontend:** End-to-end test: two players chat and see the same order.
-- [x] **qa:** Run the gates.
+- [ ] **qa:** Run the gates.
 - [ ] **user:** Check AC-05, AC-06 and AC-13 by hand.
 
 ## Phase 4: Documentation
@@ -86,18 +86,18 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 Only the user checks these. Use two or more browsers, one in a private window.
 
-- [ ] AC-01: Create a room
-- [ ] AC-02: Join with a messy code, both see each other online
+- [x] AC-01: Create a room
+- [x] AC-02: Join with a messy code, both see each other online
 - [x] AC-03: Unknown code
 - [x] AC-04: Room full
 - [ ] AC-05: Chat order and length limits
 - [ ] AC-06: Reload keeps the seat and the last 50 messages
-- [ ] AC-07: Away, and the 2-minute grace
-- [ ] AC-08: Leave
-- [ ] AC-09: The room closes
+- [x] AC-07: Away, and the 2-minute grace
+- [x] AC-08: Leave
+- [x] AC-09: The room closes
 - [x] AC-10: One seat at a time
 - [x] AC-11: Join from the room's URL
-- [ ] AC-12: Server restart
+- [x] AC-12: Server restart
 - [ ] AC-13: Chat rate limit
 - [ ] AC-14: Keyboard only, online and away without color
 - [ ] AC-15: 360px wide

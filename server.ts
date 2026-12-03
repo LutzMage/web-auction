@@ -1,7 +1,8 @@
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import next from "next";
 import { Server } from "socket.io";
-import { setIo } from "./src/server/io";
+import { setIo, type AppServer } from "./src/server/io";
+import { registerRoomHandlers, seedGrace, startGraceSweep } from "./src/server/presence";
 
 const port = Number(process.env.PORT ?? 3000);
 const dev = process.env.NODE_ENV !== "production";
@@ -18,17 +19,17 @@ async function sessionUser(headers: IncomingHttpHeaders) {
   return session?.user ?? null;
 }
 
-app.prepare().then(() => {
+app.prepare().then(async () => {
   const httpServer = createServer(handle);
   // Next.js leaves WebSocket upgrades alone unless they match one of its routes,
   // so no app route may match /socket.io/ (e.g. a root catch-all page).
-  const io = new Server(httpServer);
+  const io: AppServer = new Server(httpServer);
   setIo(io);
 
   io.use(async (socket, next) => {
     try {
       const user = await sessionUser(socket.handshake.headers);
-      if (!user) return next(new Error("unauthorized"));
+      if (!user?.id) return next(new Error("unauthorized"));
       socket.data.user = user;
       next();
     } catch (err) {
@@ -36,9 +37,10 @@ app.prepare().then(() => {
     }
   });
 
-  io.on("connection", (socket) => {
-    console.log(`socket connected: ${socket.data.user.name}`);
-  });
+  registerRoomHandlers(io);
+  // Before listening: every seat gets a deadline (unless it has one), then the sweep frees the expired ones.
+  await seedGrace();
+  startGraceSweep(io);
 
   httpServer.listen(port, () => {
     console.log(`> Ready on http://localhost:${port} (${dev ? "development" : "production"})`);
