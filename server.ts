@@ -1,6 +1,7 @@
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import next from "next";
 import { Server } from "socket.io";
+import { setIo } from "./src/server/io";
 
 const port = Number(process.env.PORT ?? 3000);
 const dev = process.env.NODE_ENV !== "production";
@@ -22,6 +23,7 @@ app.prepare().then(() => {
   // Next.js leaves WebSocket upgrades alone unless they match one of its routes,
   // so no app route may match /socket.io/ (e.g. a root catch-all page).
   const io = new Server(httpServer);
+  setIo(io);
 
   io.use(async (socket, next) => {
     try {

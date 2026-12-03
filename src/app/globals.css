@@ -1,1 +1,62 @@
 @import "tailwindcss";
+
+/* Design tokens from docs/design-guidelines.md (Candy pop). Add colors there first, with their contrast checked. */
+
+@theme inline {
+  --font-sans: var(--font-inter);
+  --font-display: var(--font-fredoka);
+}
+
+@theme {
+  --color-ink: #2e1065;
+  --color-ink-soft: #5b4f7a;
+  --color-page: #f3f0ff;
+  --color-surface: #ffffff;
+  --color-surface-soft: #faf8ff;
+  --color-line: #e4dcfd;
+  --color-line-strong: #8b7ec8;
+
+  --color-brand: #7c3aed;
+  --color-brand-strong: #6d28d9;
+  --color-brand-deep: #5b21b6;
+  --color-brand-soft: #ede6ff;
+
+  --color-lemon: #ffe8a3;
+  --color-lemon-ledge: #f5c451;
+  --color-mint: #c7f9e0;
+  --color-mint-ledge: #7dddb0;
+  --color-bubblegum: #ffd6e7;
+  --color-bubblegum-ledge: #f9a8c9;
+  --color-sky: #dcebff;
+  --color-coral: #ff8a80;
+  --color-coral-ledge: #e0645b;
+
+  --color-success: #047857;
+  --color-warning: #9a3412;
+  --color-danger: #be123c;
+  --color-danger-soft: #ffe4e6;
+
+  --color-seat-1: #fdba74;
+  --color-seat-2: #c4b5fd;
+  --color-seat-3: #86efac;
+  --color-seat-4: #93c5fd;
+  --color-seat-5: #f9a8d4;
+  --color-seat-6: #fde047;
+
+  --radius-chip: 14px;
+  --radius-field: 18px;
+  --radius-panel: 22px;
+  --radius-card: 28px;
+
+  --shadow-card: 0 8px 0 var(--color-line);
+}
+
+body {
+  background: var(--color-page);
+  color: var(--color-ink);
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-brand);
+  outline-offset: 3px;
+}

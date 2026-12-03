@@ -8,17 +8,17 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 0: Prerequisites
 
-- [ ] **lead:** Create the branch `feature/001-lobby` and set the spec to `In progress`.
-- [ ] **user:** Create the test database in WSL: `sudo -u postgres psql -c "CREATE DATABASE auction_test OWNER auction"`.
-- [ ] **backend:** Install Vitest, add `npm test`, and configure it to use `auction_test` and run the migrations before the tests.
-- [ ] **backend:** Install Playwright, add `npm run test:e2e` and `playwright.config.ts` (Chromium, `baseURL` `http://localhost:3000`, tests in `e2e/`, no `webServer`).
-- [ ] **user:** After Playwright is installed, install its browser in WSL: `npx playwright install --with-deps chromium`.
-- [ ] **backend:** Add `src/server/io.ts` with `getIo()`, and store the Socket.IO instance on `globalThis` in `server.ts`.
-- [ ] **backend:** Prove that a Server Action can emit through `getIo()` to a connected page, then delete the throwaway action.
-- [ ] **db:** Cache the database pool on `globalThis` in `src/db/index.ts`, as its shortcut comment suggests. Server Actions and socket handlers reload often in development.
-- [ ] **frontend:** Load Fredoka and Inter in `src/app/layout.tsx`, and add the design guidelines' tokens and focus style to `src/app/globals.css`.
-- [ ] **frontend:** Restyle the current home page with the tokens.
-- [ ] **qa:** Run the gates.
+- [x] **lead:** Create the branch `feature/001-lobby` and set the spec to `In progress`.
+- [x] **user:** Create the test database in WSL: `sudo -u postgres psql -c "CREATE DATABASE auction_test OWNER auction"`.
+- [x] **backend:** Install Vitest, add `npm test`, and configure it to use `auction_test` and run the migrations before the tests.
+- [x] **backend:** Install Playwright, add `npm run test:e2e` and `playwright.config.ts` (Chromium, `baseURL` `http://localhost:3000`, tests in `e2e/`, no `webServer`).
+- [x] **user:** After Playwright is installed, install its browser in WSL: `npx playwright install --with-deps chromium`.
+- [x] **backend:** Add `src/server/io.ts` with `getIo()`, and store the Socket.IO instance on `globalThis` in `server.ts`.
+- [x] **backend:** Prove that a Server Action can emit through `getIo()` to a connected page, then delete the throwaway action.
+- [x] **db:** Cache the database pool on `globalThis` in `src/db/index.ts`, as its shortcut comment suggests. Server Actions and socket handlers reload often in development.
+- [x] **frontend:** Load Fredoka and Inter in `src/app/layout.tsx`, and add the design guidelines' tokens and focus style to `src/app/globals.css`.
+- [x] **frontend:** Restyle the current home page with the tokens.
+- [x] **qa:** Run the gates.
 
 ## Phase 1: Rooms and seats
 

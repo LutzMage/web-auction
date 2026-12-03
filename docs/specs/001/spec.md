@@ -2,7 +2,7 @@
 
 | Author | Spec ID | Status | Branch | Last Updated |
 | --- | --- | --- | --- | --- |
-| Camilo C. Pacheco | 001 | Ready for development | `feature/001-lobby` | 2026-12-03 |
+| Camilo C. Pacheco | 001 | In progress | `feature/001-lobby` | 2026-12-03 |
 
 ## Summary
 
