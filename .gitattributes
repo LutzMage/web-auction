@@ -1,0 +1,2 @@
+# LF everywhere: the code runs in WSL, and Windows git (autocrlf) would otherwise check files out with CRLF.
+* text=auto eol=lf

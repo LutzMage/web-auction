@@ -1,0 +1,85 @@
+# Web Auction
+
+A multiplayer auction game for learning real-time web development with Next.js. Players join a room by code, chat, turn on camera and microphone, and bid against a 10-second clock. The rules, goals and open questions are in [docs/intent.MD](docs/intent.MD).
+
+## Stack
+
+| Piece | Role |
+| --- | --- |
+| [Next.js 16](https://nextjs.org) (App Router, Cache Components) + TypeScript + Tailwind CSS 4 | Pages, Server Components, Server Actions |
+| [Socket.IO](https://socket.io) | Real-time events, served by the custom server in `server.ts` |
+| WebRTC (built into browsers) | Camera and microphone, with Socket.IO relaying the setup messages (not built yet) |
+| [Auth.js v5](https://authjs.dev) | Guest sign-in with a nickname |
+| PostgreSQL + [Drizzle ORM](https://orm.drizzle.team) | Permanent data and migrations |
+| Redis + [ioredis](https://github.com/redis/ioredis) | Live game state (not used yet) |
+| [Zod](https://zod.dev) | Validates everything clients send |
+
+## Requirements
+
+- Linux, macOS or WSL (Ubuntu)
+- Node.js 20.9 or newer (developed on Node 24)
+- PostgreSQL and Redis
+
+On Windows, the project can sit on a Windows drive (this one lives at `E:\Projects\web-auction`, which is `/mnt/e/Projects/web-auction` in WSL), but run Node and every `npm` command from WSL: `node_modules` holds Linux binaries. File watchers in WSL don't notice edits that Windows apps make on `/mnt/...` drives, so there `npm run dev` polls for changes once a second. That costs some CPU and makes reloads a little slower.
+
+## Setup
+
+Install Redis and create the database (Ubuntu/WSL, once):
+
+```bash
+sudo apt-get install -y postgresql redis-server
+sudo -u postgres psql -c "CREATE ROLE auction LOGIN PASSWORD 'auction'" -c "CREATE DATABASE auction OWNER auction"
+```
+
+Then, in the project folder:
+
+```bash
+npm install
+cp .env.example .env    # then set AUTH_SECRET, e.g. to the output of: openssl rand -base64 32
+npm run db:migrate
+npm run dev
+```
+
+Open http://localhost:3000 and sign in as a guest. "Real-time server: connected" means the browser reached Socket.IO with your session. Use a private window to sign in as a second player.
+
+## Scripts
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Starts Next.js and Socket.IO in development. Pages hot-reload; changes to `server.ts` or anything it imports restart the server |
+| `npm run build` | Production build |
+| `npm start` | Runs the production build |
+| `npm run lint` | ESLint |
+| `npm run db:generate` | Writes a SQL migration to `drizzle/` from the tables in `src/db/schema.ts` |
+| `npm run db:migrate` | Applies migrations that haven't run yet |
+
+## Layout
+
+```
+server.ts                           Next.js and Socket.IO on one port; checks who each socket belongs to
+src/
+  app/
+    api/auth/[...nextauth]/route.ts Auth.js endpoints
+    page.tsx                        Sign-in and connection status
+    socket-status.tsx               Client component that opens the socket
+  auth.ts                           Auth.js config (guest sign-in)
+  db/schema.ts                      Database tables
+  db/index.ts                       Drizzle client
+  lib/socket.ts                     Browser Socket.IO client
+  lib/redis.ts                      Redis client (server only)
+drizzle/                            Generated SQL migrations
+docs/intent.MD                      What we're building and why
+```
+
+## How the pieces connect
+
+- `next dev` and `next start` can't host a WebSocket server, and Vercel's functions can't keep connections open. So `server.ts` runs Next.js and Socket.IO on the same HTTP server, and the browser connects to the same address it loaded the page from. That way the session cookie comes along.
+- When a socket connects, the server asks Auth.js (`/api/auth/session`) whose cookie it carries and stores the player on `socket.data.user`. Pages and sockets share one answer to "who is this?".
+- Socket.IO listens on `/socket.io/`. Next.js only handles WebSocket requests that match one of its routes, so don't add a page that matches that path, such as a catch-all route at the root.
+- `server.ts` reads `.env` before anything else loads, so code it imports can use `DATABASE_URL` and `REDIS_URL` right away. Keep those variables in `.env`, not `.env.local`.
+
+## Deploying
+
+Use a host that keeps a Node process running (Railway, Fly.io, Render or a VPS). Vercel won't work, because it can't keep WebSocket connections open. Build with `npm run build`, run `npm run db:migrate`, then start with `npm start`.
+
+Set `DATABASE_URL`, `REDIS_URL`, `AUTH_SECRET` and `AUTH_URL` (your public `https://` address). Behind a proxy Auth.js needs `AUTH_URL`, and it also makes the socket check look for the secure session cookie.
