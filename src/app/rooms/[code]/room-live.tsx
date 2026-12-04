@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChatMessage, Member, ModerationReply } from "@/lib/events";
+import type { BannedPlayer, ChatMessage, Member, ModerationReply } from "@/lib/events";
 import { socket } from "@/lib/socket";
 import { ChatPanel, type Outgoing } from "./chat-panel";
 import { useClockAt, isMuted } from "./clock";
@@ -28,6 +28,8 @@ export function RoomLive({
 }) {
   const router = useRouter();
   const [members, setMembers] = useState<ListedMember[]>(initialMembers);
+  // Banned players. Only the room master's page shows them.
+  const [bans, setBans] = useState<BannedPlayer[]>([]);
   // Confirmed messages. Every snapshot replaces them.
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   // Our own messages the server hasn't confirmed. They survive snapshots.
@@ -123,6 +125,7 @@ export function RoomLive({
         if (reply.ok) {
           entered.current = true;
           setMembers(reply.snapshot.members);
+          setBans(reply.snapshot.bans);
           // A chat:message can arrive just before this reply: keep what is newer than the snapshot.
           const { messages } = reply.snapshot;
           const last = messages.at(-1)?.id ?? 0;
@@ -136,8 +139,9 @@ export function RoomLive({
           router.refresh();
         }
       });
-    const onMembers = ({ members }: { members: Member[] }) => {
+    const onMembers = ({ members, bans }: { members: Member[]; bans: BannedPlayer[] }) => {
       setMembers(members);
+      setBans(bans);
       // Our seat was freed while we were connected (the grace ran out): let the server render the new state.
       if (!members.some((m) => m.userId === me)) router.refresh();
     };
@@ -181,6 +185,7 @@ export function RoomLive({
     <>
       <MemberList
         members={members}
+        bans={bans}
         me={me}
         reconnecting={reconnecting}
         notice={promoted ? "You're now the room master" : undefined}

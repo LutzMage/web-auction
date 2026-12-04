@@ -52,6 +52,28 @@ export const roomMembers = pgTable(
   ],
 );
 
+export const roomBans = pgTable(
+  "room_bans",
+  {
+    roomId: uuid()
+      .notNull()
+      .references(() => rooms.id),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id),
+    bannedBy: uuid()
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    // Banning twice is a no-op (ON CONFLICT DO NOTHING); unbanning deletes the row, so no history.
+    // Serves "is this player banned here?" on join: WHERE room_id = $1 AND user_id = $2,
+    // and the room's ban list by its room_id prefix. Small per room, so no other index.
+    primaryKey({ columns: [t.roomId, t.userId] }),
+  ],
+);
+
 export const messages = pgTable(
   "messages",
   {

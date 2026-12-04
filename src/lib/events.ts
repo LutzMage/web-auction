@@ -5,8 +5,12 @@ import { z } from "zod";
 export type Member = { userId: string; name: string; isMaster: boolean; online: boolean; mutedUntil: string | null };
 /** A stored chat message. `id` is the server's order: sort by it, never by arrival. `sentAt` is the server's time, ISO 8601. */
 export type ChatMessage = { id: number; userId: string; name: string; body: string; sentAt: string };
-// members in seat order; messages are the room's last 50, oldest first
-export type RoomSnapshot = { code: string; members: Member[]; messages: ChatMessage[] };
+/** A player banned from the room. Every page gets the list; only the room master's page shows it. */
+export type BannedPlayer = { userId: string; name: string };
+/** The room's people: members in seat order, bans oldest first. room:members and the snapshot carry the same. */
+export type RoomPeople = { members: Member[]; bans: BannedPlayer[] };
+// messages are the room's last 50, oldest first
+export type RoomSnapshot = RoomPeople & { code: string; messages: ChatMessage[] };
 export type EnterError = "not_found" | "closed" | "no_seat";
 export type EnterReply = { ok: true; snapshot: RoomSnapshot } | { ok: false; error: EnterError };
 export type ChatSendError = "invalid" | "rate_limited" | "no_seat" | "muted";
@@ -15,9 +19,10 @@ export type ChatSendReply =
   | { ok: false; error: Exclude<ChatSendError, "muted"> }
   | { ok: false; error: "muted"; mutedUntil: string };
 /**
- * The reply to every room master tool (hand over and mute, unmute now; ban and unban later).
+ * The reply to every room master tool: hand over, mute, unmute, ban and unban.
  * not_master: the caller isn't this room's master (checked first, whoever the target is).
- * no_target: the player acted on holds no seat in the room. invalid: a bad payload, or acting on yourself.
+ * no_target: the player acted on holds no seat in the room (for unban: isn't banned from it).
+ * invalid: a bad payload, or acting on yourself.
  */
 export type ModerationError = "not_master" | "no_target" | "invalid";
 export type ModerationReply = { ok: true } | { ok: false; error: ModerationError };
@@ -30,10 +35,15 @@ export interface ClientToServerEvents {
   // 5 minutes from now, muted or not. On success the room gets room:members with the target's mutedUntil.
   "room:mute": (payload: { userId: string }, ack: (reply: ModerationReply) => void) => void;
   "room:unmute": (payload: { userId: string }, ack: (reply: ModerationReply) => void) => void;
+  // Frees the target's seat and keeps them out until unbanned. The room, the target's tabs included, gets
+  // room:members without them and with them in bans; then their tabs leave the room.
+  "room:ban": (payload: { userId: string }, ack: (reply: ModerationReply) => void) => void;
+  // Only lets them join again by code; it gives no seat back.
+  "room:unban": (payload: { userId: string }, ack: (reply: ModerationReply) => void) => void;
 }
 
 export interface ServerToClientEvents {
-  "room:members": (payload: { members: Member[] }) => void;
+  "room:members": (payload: RoomPeople) => void;
   "chat:message": (message: ChatMessage) => void;
 }
 

@@ -41,18 +41,18 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 3: Ban
 
-- [ ] **db:** Add `room_bans` with the primary key on (`room_id`, `user_id`). Generate and apply the migration.
-- [ ] **backend:** `room:ban` and `room:unban` in the contract, and `bans` in the member list payload.
-- [ ] **backend:** The ban function: write the ban and free the seat in one transaction, then broadcast and take the player's tabs out of the room.
-- [ ] **backend:** The unban function.
-- [ ] **backend:** The `banned` join error, checked in `takeSeat` after the room is locked, and a ban check for the room page.
-- [ ] **backend:** Tests: ban frees the seat and blocks the code, unban lets them back, banning twice, forged ban (AC-10), ban and join at the same moment, banning an away player.
-- [ ] **frontend:** **Ban** in the Manage menu, with its confirmation dialog.
-- [ ] **frontend:** **Banned** section with **Unban**, for the room master only, hidden when empty.
-- [ ] **frontend:** "You were banned from this room" on the room page, and "You can't join this room" under the code field.
-- [ ] **frontend:** End-to-end test: ban, no rejoin by code or link, unban, rejoin.
-- [ ] **qa:** Run the gates.
-- [ ] **user:** Check AC-01, AC-05, AC-06 and AC-10 by hand.
+- [x] **db:** Add `room_bans` with the primary key on (`room_id`, `user_id`). Generate and apply the migration.
+- [x] **backend:** `room:ban` and `room:unban` in the contract, and `bans` in the member list payload.
+- [x] **backend:** The ban function: write the ban and free the seat in one transaction, then broadcast and take the player's tabs out of the room.
+- [x] **backend:** The unban function.
+- [x] **backend:** The `banned` join error, checked in `takeSeat` after the room is locked, and a ban check for the room page.
+- [x] **backend:** Tests: ban frees the seat and blocks the code, unban lets them back, banning twice, forged ban (AC-10), ban and join at the same moment, banning an away player.
+- [x] **frontend:** **Ban** in the Manage menu, with its confirmation dialog.
+- [x] **frontend:** **Banned** section with **Unban**, for the room master only, hidden when empty.
+- [x] **frontend:** "You were banned from this room" on the room page, and "You can't join this room" under the code field.
+- [x] **frontend:** End-to-end test: ban, no rejoin by code or link, unban, rejoin.
+- [x] **qa:** Run the gates.
+- [x] **user:** Check AC-01, AC-05, AC-06 and AC-10 by hand.
 
 ## Phase 4: Documentation
 
@@ -74,14 +74,14 @@ Only the user checks these. Use three players (Hosty, Ana and Bruno), each in th
 
 - [x] AC-01: Only the room master sees the tools
 - [x] AC-02: Mute
-- [ ] AC-03: The mute ends after 5 minutes, or earlier with Unmute
+- [x] AC-03: The mute ends after 5 minutes, or earlier with Unmute
 - [x] AC-04: The mute survives leaving and rejoining
-- [ ] AC-05: Ban
-- [ ] AC-06: Unban
+- [x] AC-05: Ban
+- [x] AC-06: Unban
 - [x] AC-07: Hand over the role
 - [x] AC-08: The room master leaves
 - [x] AC-09: The room master's grace
-- [ ] AC-10: A forged ban is refused
+- [x] AC-10: A forged ban is refused
 - [x] AC-11: A muted player who becomes room master is unmuted
 - [ ] AC-12: Keyboard only, and 360px wide
 - [ ] **user:** Commit the work. The lead then sets the spec to `Done`.

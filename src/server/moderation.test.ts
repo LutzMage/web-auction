@@ -1,11 +1,12 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { describe, expect, test, vi } from "vitest";
 import { db } from "@/db";
-import { rooms, users } from "@/db/schema";
+import { roomBans, rooms, users } from "@/db/schema";
 import { redis } from "@/lib/redis";
-import { muteMember, transferMaster, unmuteMember } from "./moderation";
+import { GRACE_KEY } from "./grace";
+import { banMember, muteMember, transferMaster, unbanMember, unmuteMember } from "./moderation";
 import { mutesOf, MUTE_MS } from "./mute";
-import { createRoom, getOpenRoom, joinRoom, leaveRoom } from "./rooms";
+import { createRoom, currentSeat, getOpenRoom, isBanned, joinRoom, leaveRoom } from "./rooms";
 
 // Every test signs up its own players, so tests never share rows.
 async function newPlayers(count: number) {
@@ -240,6 +241,94 @@ describe("a muted player who becomes room master is unmuted", () => {
       await Promise.all([muteMember(master, others[0]), transferMaster(master, others[0])]);
       expect(await masterOf(code)).toEqual([others[0]]);
       expect(await mutesOf(roomId, [others[0]])).toEqual([null]);
+    }
+  });
+});
+
+const seatedIn = async (code: string) => (await getOpenRoom(code))!.members.map((m) => m.userId);
+const banRows = (roomId: string, userId: string) =>
+  db.select().from(roomBans).where(and(eq(roomBans.roomId, roomId), eq(roomBans.userId, userId)));
+
+describe("banMember and unbanMember", () => {
+  test("banning an away player frees their seat and their grace deadline, and they can't join by code", async () => {
+    // Nobody here ever connected: every seat is away, with a grace deadline from joining.
+    const { code, roomId, master, others } = await newRoom(3);
+    expect(await banMember(master, others[0])).toEqual({ ok: true, roomId });
+
+    expect(await currentSeat(others[0])).toBeNull();
+    expect(await seatedIn(code)).toEqual([master, others[1]]);
+    expect(await redis.zscore(GRACE_KEY, `${roomId}:${others[0]}`)).toBeNull();
+    expect(await isBanned(roomId, others[0])).toBe(true);
+    expect(await banRows(roomId, others[0])).toEqual([
+      { roomId, userId: others[0], bannedBy: master, createdAt: expect.any(Date) },
+    ]);
+    expect(await joinRoom(others[0], code)).toEqual({ ok: false, error: "banned" });
+    expect(await currentSeat(others[0])).toBeNull();
+  });
+
+  test("a banned player is told banned, not full", async () => {
+    const { code, master, others } = await newRoom(6);
+    await banMember(master, others[0]);
+    const [newcomer] = await newPlayers(1);
+    await joinRoom(newcomer, code);
+
+    expect(await joinRoom(others[0], code)).toEqual({ ok: false, error: "banned" });
+  });
+
+  test("unbanning lets the player join again by code, without giving the seat back", async () => {
+    const { code, roomId, master, others } = await newRoom(2);
+    await banMember(master, others[0]);
+
+    expect(await unbanMember(master, others[0])).toEqual({ ok: true, roomId });
+    expect(await isBanned(roomId, others[0])).toBe(false);
+    expect(await currentSeat(others[0])).toBeNull();
+    expect(await joinRoom(others[0], code)).toMatchObject({ ok: true, code });
+  });
+
+  test("banning twice finds no seat the second time, and keeps one ban", async () => {
+    const { roomId, master, others } = await newRoom(2);
+    await banMember(master, others[0]);
+    expect(await banMember(master, others[0])).toEqual({ ok: false, error: "no_target" });
+    expect(await banRows(roomId, others[0])).toHaveLength(1);
+  });
+
+  test("a non-master's ban or unban is not_master and changes nothing (AC-10)", async () => {
+    const { code, roomId, master, others } = await newRoom(3);
+    const notMaster = { ok: false, error: "not_master" };
+
+    expect(await banMember(others[0], others[1])).toEqual(notMaster);
+    expect(await banMember(others[0], master)).toEqual(notMaster);
+    expect(await banMember(others[0], others[0])).toEqual(notMaster);
+    expect(await seatedIn(code)).toEqual([master, ...others]);
+    expect(await isBanned(roomId, others[1])).toBe(false);
+
+    await banMember(master, others[1]);
+    expect(await unbanMember(others[0], others[1])).toEqual(notMaster);
+    expect(await unbanMember(others[1], others[1])).toEqual(notMaster); // the banned player has no seat at all
+    expect(await isBanned(roomId, others[1])).toBe(true);
+  });
+
+  test("banning or unbanning yourself is invalid; unbanning a player who isn't banned here is no_target", async () => {
+    const { roomId, master, others } = await newRoom(2);
+    const { master: elsewhere, others: bannedElsewhere } = await newRoom(2);
+    await banMember(elsewhere, bannedElsewhere[0]);
+
+    expect(await banMember(master, master)).toEqual({ ok: false, error: "invalid" });
+    expect(await unbanMember(master, master)).toEqual({ ok: false, error: "invalid" });
+    expect(await unbanMember(master, others[0])).toEqual({ ok: false, error: "no_target" });
+    expect(await unbanMember(master, bannedElsewhere[0])).toEqual({ ok: false, error: "no_target" });
+    expect(await isBanned(roomId, master)).toBe(false);
+  });
+
+  test("a ban and a join by the same player at the same moment end with the player banned and unseated", async () => {
+    for (let i = 0; i < 5; i++) {
+      const { code, roomId, master, others } = await newRoom(2);
+      const [banned, joined] = await Promise.all([banMember(master, others[0]), joinRoom(others[0], code)]);
+      expect(banned).toEqual({ ok: true, roomId });
+      // The join either saw the seat before the ban committed (ok, nothing changed) or met the ban.
+      if (!joined.ok) expect(joined).toEqual({ ok: false, error: "banned" });
+      expect(await currentSeat(others[0])).toBeNull();
+      expect(await isBanned(roomId, others[0])).toBe(true);
     }
   });
 });

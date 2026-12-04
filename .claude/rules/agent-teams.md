@@ -34,6 +34,11 @@ Four reusable roles are defined in `.claude/agents/`, each with its model and ef
 - A teammate that needs a change in another owner's files asks that owner by message.
 - Nobody on the team edits `docs/`, `README.md` or `.claude/`. The lead does, when the user asks.
 
+## Git
+
+- The user stages, commits and manages the repository. The lead, teammates and subagents may run only `git checkout` and `git branch`, plus the read-only `git status`, `git diff` and `git log`. Every other git command is off limits, including `git mv`, `git add`, `git rm`, `git restore`, `git stash`, `git reset` and `git commit`.
+- To rename or delete a file, use the shell (`mv`, `rm`) or the file tools, and leave staging to the user.
+
 ## Spawn prompt
 
 Teammates load the project instructions (CLAUDE.md and these rules), MCP servers and skills, but not the lead's conversation. Every spawn prompt says:

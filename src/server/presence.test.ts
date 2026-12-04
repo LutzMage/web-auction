@@ -5,7 +5,7 @@ import { io as connectClient, type Socket } from "socket.io-client";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { db } from "@/db";
 import { users } from "@/db/schema";
-import type { ChatMessage, ClientToServerEvents, EnterReply, Member, ServerToClientEvents } from "@/lib/events";
+import type { ChatMessage, ClientToServerEvents, EnterReply, Member, RoomPeople, ServerToClientEvents } from "@/lib/events";
 import { redis } from "@/lib/redis";
 import { sendMessage } from "./chat";
 import { clearGrace, GRACE_KEY, GRACE_MS, startGrace } from "./grace";
@@ -13,7 +13,7 @@ import type { AppServer } from "./io";
 import { muteMember } from "./moderation";
 import { mutesOf, MUTE_MS } from "./mute";
 import { freeSeat, registerRoomHandlers, seedGrace, sweepGrace } from "./presence";
-import { createRoom, currentSeat, getOpenRoom, joinRoom, leaveRoom } from "./rooms";
+import { createRoom, currentSeat, getOpenRoom, isBanned, joinRoom, leaveRoom } from "./rooms";
 
 // Wrapped so a test can run the sweep or a reconnect inside one of the race windows, deterministically.
 vi.mock("./rooms", async (importOriginal) => {
@@ -81,8 +81,12 @@ async function enter(userId: string, code: string) {
   return { client, reply };
 }
 
+function nextPeople(client: Client) {
+  return new Promise<RoomPeople>((resolve) => client.once("room:members", resolve));
+}
+
 function nextMembers(client: Client) {
-  return new Promise<Member[]>((resolve) => client.once("room:members", ({ members }) => resolve(members)));
+  return nextPeople(client).then((people) => people.members);
 }
 
 /**
@@ -124,6 +128,7 @@ describe("room:enter", () => {
           { userId: master, name: "player", isMaster: true, online: true, mutedUntil: null },
           { userId: others[0], name: "player", isMaster: false, online: false, mutedUntil: null },
         ],
+        bans: [],
         messages: [],
       },
     });
@@ -391,7 +396,7 @@ describe("room:transfer", () => {
     hosty.on("room:members", heard);
     ana.on("room:members", heard);
 
-    for (const event of ["room:transfer", "room:mute", "room:unmute"] as const) {
+    for (const event of ["room:transfer", "room:mute", "room:unmute", "room:ban", "room:unban"] as const) {
       // AC-10: a forged event from a player who isn't room master.
       expect(await ana.emitWithAck(event, { userId: master })).toEqual({ ok: false, error: "not_master" });
       expect(await hosty.emitWithAck(event, { userId: "not-a-uuid" })).toEqual({ ok: false, error: "invalid" });
@@ -401,6 +406,8 @@ describe("room:transfer", () => {
     expect(heard).not.toHaveBeenCalled();
     expect((await getOpenRoom(code))!.masterId).toBe(master);
     expect(await mutesOf(roomId, [master, others[0]])).toEqual([null, null]);
+    expect((await getOpenRoom(code))!.members.map((m) => m.userId)).toEqual([master, others[0]]);
+    expect(await isBanned(roomId, master)).toBe(false);
   });
 });
 
@@ -466,5 +473,37 @@ describe("the room master's seat", () => {
     await sweepGrace(io);
     expect(await deadline(roomId, master)).toBeNull();
     expect((await getOpenRoom(code))!.masterId).toBe(master);
+  });
+});
+
+describe("room:ban and room:unban", () => {
+  test("a ban reaches every tab, the banned player's included, then takes their tabs out of the room", async () => {
+    const { code, roomId, master, others } = await newRoom(3);
+    const { client: hosty } = await enter(master, code);
+    const { client: ana } = await enterSeenBy(hosty, others[0], code);
+    const seen = [nextMembers(hosty), nextMembers(ana)];
+    const { client: bruno } = await enter(others[1], code);
+    await Promise.all(seen);
+
+    const updates = [hosty, ana, bruno].map(nextPeople);
+    expect(await hosty.emitWithAck("room:ban", { userId: others[1] })).toEqual({ ok: true });
+    for (const people of await Promise.all(updates)) {
+      expect(people.members.map((m) => m.userId)).toEqual([master, others[0]]);
+      expect(people.bans).toEqual([{ userId: others[1], name: "player" }]);
+    }
+    expect((await inSocketRoom(roomId)).sort()).toEqual([master, others[0]].sort());
+    expect(await deadline(roomId, others[1])).toBeNull();
+    expect(await bruno.emitWithAck("room:enter", { code })).toEqual({ ok: false, error: "no_seat" });
+
+    // The snapshot carries the same bans.
+    const seenAgain = [nextMembers(hosty), nextMembers(ana)];
+    const { reply } = await enter(others[0], code);
+    await Promise.all(seenAgain);
+    expect(reply.ok && reply.snapshot.bans).toEqual([{ userId: others[1], name: "player" }]);
+
+    const cleared = nextPeople(hosty);
+    expect(await hosty.emitWithAck("room:unban", { userId: others[1] })).toEqual({ ok: true });
+    expect(await cleared).toMatchObject({ bans: [], members: [{ userId: master }, { userId: others[0] }] });
+    expect(await joinRoom(others[1], code)).toMatchObject({ ok: true, code });
   });
 });

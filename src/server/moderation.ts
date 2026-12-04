@@ -1,17 +1,31 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
-import { roomMembers, rooms } from "@/db/schema";
+import { roomBans, roomMembers, rooms } from "@/db/schema";
 import type { ModerationError } from "@/lib/events";
+import { clearGrace } from "./grace";
 import { clearMute, startMute } from "./mute";
+import { isBanned, leaveRoomIn, type Tx } from "./rooms";
 
 export type ModerationResult = { ok: true; roomId: string } | { ok: false; error: ModerationError };
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type TargetCheck = (roomId: string, userId: string, tx: Tx) => Promise<boolean>;
+
+const seatedHere: TargetCheck = (roomId, userId, tx) =>
+  tx
+    .select({ userId: roomMembers.userId })
+    .from(roomMembers)
+    .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, userId), isNull(roomMembers.leftAt)))
+    .then((rows) => rows.length > 0);
 
 /**
- * Runs a room master tool on another player seated in the caller's room. `act` runs while the room's row
- * is locked, Redis writes included, so tools, joins and leaves in a room apply one at a time.
+ * Runs a room master tool on another player in the caller's room: by default one seated there. `act` runs
+ * while the room's row is locked, Redis writes included, so tools, joins and leaves in a room apply one at a time.
  */
-function asMaster(callerId: string, targetId: string, act: (tx: Tx, roomId: string) => Promise<unknown>) {
+function asMaster(
+  callerId: string,
+  targetId: string,
+  act: (tx: Tx, roomId: string) => Promise<unknown>,
+  isTarget: TargetCheck = seatedHere,
+) {
   return db.transaction(async (tx): Promise<ModerationResult> => {
     // The caller's room, with the same row lock that join and leave take. After a wait, FOR UPDATE returns
     // the row as committed: master_id is the current one, and a master who has just handed over the role
@@ -28,11 +42,7 @@ function asMaster(callerId: string, targetId: string, act: (tx: Tx, roomId: stri
 
     // Read under the lock: a leave by the target either committed already (no seat here) or waits behind
     // us and then sees what we did (see leaveRoom).
-    const [target] = await tx
-      .select({ userId: roomMembers.userId })
-      .from(roomMembers)
-      .where(and(eq(roomMembers.roomId, room.id), eq(roomMembers.userId, targetId), isNull(roomMembers.leftAt)));
-    if (!target) return { ok: false, error: "no_target" };
+    if (!(await isTarget(room.id, targetId, tx))) return { ok: false, error: "no_target" };
 
     await act(tx, room.id);
     return { ok: true, roomId: room.id };
@@ -56,4 +66,29 @@ export function muteMember(callerId: string, targetId: string, now = Date.now())
 
 export function unmuteMember(callerId: string, targetId: string): Promise<ModerationResult> {
   return asMaster(callerId, targetId, (_tx, roomId) => clearMute(roomId, targetId));
+}
+
+/**
+ * Bans another seated player, online or away: writes the ban and frees their seat in one transaction.
+ * The caller then tells the room and takes the player's tabs out of it, as after a Leave.
+ */
+export async function banMember(callerId: string, targetId: string): Promise<ModerationResult> {
+  const banned = await asMaster(callerId, targetId, async (tx, roomId) => {
+    await tx.insert(roomBans).values({ roomId, userId: targetId, bannedBy: callerId }).onConflictDoNothing();
+    // Same transaction and lock as the ban: a join by the target sees either their seat (and changes
+    // nothing) or, once this commits, the ban.
+    await leaveRoomIn(tx, targetId, roomId);
+  });
+  if (banned.ok) await clearGrace(banned.roomId, targetId); // as leaveRoom does, after the commit
+  return banned;
+}
+
+/** Lifts a ban from this room. It only lets the player join again: no seat comes back. */
+export function unbanMember(callerId: string, targetId: string): Promise<ModerationResult> {
+  return asMaster(
+    callerId,
+    targetId,
+    (tx, roomId) => tx.delete(roomBans).where(and(eq(roomBans.roomId, roomId), eq(roomBans.userId, targetId))),
+    isBanned,
+  );
 }

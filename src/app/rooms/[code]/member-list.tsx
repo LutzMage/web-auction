@@ -1,11 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import type { Member, ModerationReply } from "@/lib/events";
+import type { BannedPlayer, Member, ModerationReply } from "@/lib/events";
 import { isMuted, time } from "./clock";
+import { secondaryButton } from "@/components/button-styles";
 import { ManageMenu, MenuItem } from "./manage-menu";
 import { moderationReason } from "./moderation-reason";
-import { TransferDialog } from "./transfer-dialog";
+import { ConfirmDialog, type ConfirmTarget } from "./confirm-dialog";
+
+const unbanButtonId = (userId: string) => `unban-${userId}`;
 
 // Seat colors by position. Full class names, so Tailwind can see them. Chat uses the same colors for names.
 export const SEAT_BG = ["bg-seat-1", "bg-seat-2", "bg-seat-3", "bg-seat-4", "bg-seat-5", "bg-seat-6"];
@@ -14,10 +17,11 @@ export const SEAT_BG = ["bg-seat-1", "bg-seat-2", "bg-seat-3", "bg-seat-4", "bg-
 // The same goes for `mutedUntil`.
 export type ListedMember = Omit<Member, "online" | "mutedUntil"> & { online?: boolean; mutedUntil?: string | null };
 
-export type ModerationEvent = "room:transfer" | "room:mute" | "room:unmute";
+export type ModerationEvent = "room:transfer" | "room:mute" | "room:unmute" | "room:ban" | "room:unban";
 
 export function MemberList({
   members,
+  bans,
   me,
   reconnecting,
   notice,
@@ -25,6 +29,7 @@ export function MemberList({
   onModerate,
 }: {
   members: ListedMember[];
+  bans: BannedPlayer[];
   me: string;
   reconnecting: boolean;
   // A polite announcement, such as "You're now the room master".
@@ -35,17 +40,17 @@ export function MemberList({
 }) {
   // Why the last mute or unmute was refused. It shows in the status region: the menu has closed by then.
   const [refusal, setRefusal] = useState<string | null>(null);
-  const mute = async (m: ListedMember, on: boolean) => {
+  const moderate = async (m: { userId: string; name: string }, event: ModerationEvent) => {
     setRefusal(null);
-    const reply = await onModerate(on ? "room:mute" : "room:unmute", m.userId);
-    if (!reply.ok) setRefusal(moderationReason(reply.error, m.name));
+    const reply = await onModerate(event, m.userId);
+    if (!reply.ok) setRefusal(moderationReason(reply.error, m.name, event === "room:unban"));
   };
-  const [target, setTarget] = useState<{ userId: string; name: string } | null>(null);
+  const [target, setTarget] = useState<ConfirmTarget | null>(null);
   // Shown to the room master only. The server checks the role on every action; this is for convenience.
   const isMaster = members.some((m) => m.userId === me && m.isMaster);
   return (
     <section className="flex flex-col gap-4 rounded-card bg-surface p-5 shadow-card sm:p-6" aria-labelledby="players-heading">
-      {/* tabIndex -1: focus lands here when the control that had it is gone (see transfer-dialog). */}
+      {/* tabIndex -1: focus lands here when the control that had it is gone (see confirm-dialog). */}
       <h2 id="players-heading" tabIndex={-1} className="font-display text-lg font-semibold">
         Players · {members.length} of 6
       </h2>
@@ -59,7 +64,7 @@ export function MemberList({
           </p>
         )}
       </div>
-      <ul className="flex flex-col gap-3">
+      <ul aria-label="Players" className="flex flex-col gap-3">
         {members.map((m, i) => (
           <li key={m.userId} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-surface-soft p-3">
             {/* Decorative: the name next to it is the content. Text on seat colors is always ink. */}
@@ -85,21 +90,49 @@ export function MemberList({
               <ManageMenu userId={m.userId} name={m.name}>
                 {/* Acts at once, no dialog: it ends by itself and can be undone. */}
                 {isMuted(m.mutedUntil, now) ? (
-                  <MenuItem onClick={() => mute(m, false)}>Unmute</MenuItem>
+                  <MenuItem onClick={() => moderate(m, "room:unmute")}>Unmute</MenuItem>
                 ) : (
-                  <MenuItem onClick={() => mute(m, true)}>Mute for 5 minutes</MenuItem>
+                  <MenuItem onClick={() => moderate(m, "room:mute")}>Mute for 5 minutes</MenuItem>
                 )}
-                <MenuItem onClick={() => setTarget({ userId: m.userId, name: m.name })}>Make room master</MenuItem>
+                <MenuItem onClick={() => setTarget({ action: "transfer", userId: m.userId, name: m.name })}>Make room master</MenuItem>
+                <MenuItem onClick={() => setTarget({ action: "ban", userId: m.userId, name: m.name })}>Ban</MenuItem>
               </ManageMenu>
             )}
           </li>
         ))}
       </ul>
-      <TransferDialog
+      {/* Banned players are listed for the room master only. */}
+      {isMaster && bans.length > 0 && (
+        <div className="flex flex-col gap-3">
+          <h3 className="font-display text-base font-semibold">Banned · {bans.length}</h3>
+          <ul aria-label="Banned players" className="flex flex-col gap-3">
+            {bans.map((b, i) => (
+              <li key={b.userId} className="flex items-center gap-3 rounded-2xl bg-surface-soft p-3">
+                <span className="min-w-0 flex-1 truncate font-semibold">{b.name}</span>
+                <button
+                  type="button"
+                  id={unbanButtonId(b.userId)}
+                  onClick={() => {
+                    // The row is about to disappear, and with it the focused button: hand focus to a neighbor
+                    // (or the list heading when none is left) now, so a keyboard player never lands on <body>.
+                    const next = bans[i + 1] ?? bans[i - 1];
+                    document.getElementById(next ? unbanButtonId(next.userId) : "players-heading")?.focus();
+                    void moderate(b, "room:unban");
+                  }}
+                  className={`${secondaryButton} px-4 text-sm`}
+                >
+                  Unban<span className="sr-only"> {b.name}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <ConfirmDialog
         target={isMaster ? target : null}
         gone={!!target && !members.some((m) => m.userId === target.userId)}
         onClose={() => setTarget(null)}
-        onConfirm={(userId) => onModerate("room:transfer", userId)}
+        onConfirm={onModerate}
       />
     </section>
   );
