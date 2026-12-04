@@ -170,4 +170,24 @@ test.describe("chat", () => {
     ).toBeInViewport();
     for (const p of [host, guest]) await p.context().close();
   });
+
+  test("AC-14: a focused Retry button isn't hidden behind the sticky message box", async ({ browser, baseURL }) => {
+    const { host, guest } = await twoPlayersInARoom(browser, baseURL);
+    for (const size of [{ width: 1024, height: 768 }, { width: 360, height: 740 }]) {
+      await host.setViewportSize(size);
+      for (let i = 0; i < 12; i++) await say(host, `fast ${i}`);
+      const retry = host.getByRole("button", { name: /^Retry/ }).last();
+      await expect(retry).toBeVisible();
+      // Worst case: the page is scrolled so the log ends at the bottom of the screen, under the stuck form.
+      await host.evaluate(() => {
+        const log = document.querySelector('[role="log"]')!;
+        window.scrollBy(0, log.getBoundingClientRect().bottom - window.innerHeight);
+      });
+      await retry.focus();
+      const [button, form] = await Promise.all([retry.boundingBox(), host.getByRole("region", { name: "Chat" }).locator("form").boundingBox()]);
+      expect(button!.y + button!.height).toBeLessThanOrEqual(form!.y + 1);
+      await host.waitForTimeout(10_000); // let the rate-limit window pass before the next size
+    }
+    for (const p of [host, guest]) await p.context().close();
+  });
 });

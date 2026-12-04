@@ -52,6 +52,7 @@ export function ChatPanel({
   const [draft, setDraft] = useState("");
   const [tooLong, setTooLong] = useState(false);
   const list = useRef<HTMLOListElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   // Whether the player is at the bottom. Reading older messages turns it off, so new ones don't pull the list away.
   const following = useRef(true);
 
@@ -92,6 +93,9 @@ export function ChatPanel({
         role="log"
         aria-label="Chat messages"
         tabIndex={empty ? -1 : 0}
+        // Focus on its own doesn't honor scroll-padding for an element already on screen, so ask for it:
+        // this scrolls a focused Retry button clear of the sticky form (see scroll-padding in globals.css).
+        onFocus={(e) => e.target.scrollIntoView({ block: "nearest" })}
         onScroll={(e) => {
           const el = e.currentTarget;
           following.current =
@@ -124,7 +128,10 @@ export function ChatPanel({
                   </p>
                   <button
                     type="button"
-                    onClick={() => onRetry(m.localId)}
+                    onClick={() => {
+                      onRetry(m.localId);
+                      input.current?.focus(); // the Retry button is about to disappear; don't drop focus to <body>
+                    }}
                     className={`${secondaryButton} px-4 text-sm`}
                   >
                     Retry
@@ -155,6 +162,7 @@ export function ChatPanel({
           </label>
           <input
             id="chat-input"
+            ref={input}
             value={draft}
             onChange={(e) => {
               setDraft(e.target.value);

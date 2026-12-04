@@ -5,6 +5,8 @@ import { defineConfig, devices } from "@playwright/test";
 // share rooms or players, but their rows stay in the development database.
 export default defineConfig({
   testDir: "./e2e",
+  // The dev server compiles a route on its first visit, which on a cold start takes longer than the default 5 s.
+  expect: { timeout: 15_000 },
   use: {
     baseURL: "http://localhost:3000",
     trace: "retain-on-failure",

@@ -60,3 +60,9 @@ body {
   outline: 3px solid var(--color-brand);
   outline-offset: 3px;
 }
+
+/* The chat form is sticky at the bottom of the screen. Keeping focus scrolling this far clear of the
+   bottom edge stops it covering a focused control (WCAG 2.4.11): form height plus room for its error line. */
+html {
+  scroll-padding-bottom: 6rem;
+}

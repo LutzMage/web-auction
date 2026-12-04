@@ -11,7 +11,7 @@ The number is the suggested order. "Needs" lists the milestones that must be don
 | # | Milestone | Spec | Status | Needs |
 | --- | --- | --- | --- | --- |
 | 0 | [Foundation](#0-foundation) | none | Done | |
-| 1 | [Lobby](#1-lobby) | [001](specs/001/spec.md) | In progress | 0 |
+| 1 | [Lobby](#1-lobby) | [001](specs/001/spec.md) | Done | 0 |
 | 2 | [Room master tools](#2-room-master-tools) | 002 | Not started | 1 |
 | 3 | [One auction](#3-one-auction) | 003 | Not started | 1 |
 | 4 | [A full game](#4-a-full-game) | 004 | Not started | 3 |
@@ -49,6 +49,8 @@ Done. What exists:
 Still missing, and added in phase 0 of milestone 1: a test runner (Vitest) and end-to-end tests (Playwright), so QA can run all five gates.
 
 ## 1. Lobby
+
+Done with [spec 001](specs/001/spec.md): 6 seats per room, and 6-character codes without the easily confused 0, O, 1, I and L.
 
 **Goal:** friends get into the same room and talk.
 

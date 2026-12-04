@@ -11,7 +11,7 @@ A multiplayer auction game for learning real-time web development with Next.js. 
 | WebRTC (built into browsers) | Camera and microphone, with Socket.IO relaying the setup messages (not built yet) |
 | [Auth.js v5](https://authjs.dev) | Guest sign-in with a nickname |
 | PostgreSQL + [Drizzle ORM](https://orm.drizzle.team) | Permanent data and migrations |
-| Redis + [ioredis](https://github.com/redis/ioredis) | Live game state (not used yet) |
+| Redis + [ioredis](https://github.com/redis/ioredis) | Seat grace deadlines and rate limits; live game state later |
 | [Zod](https://zod.dev) | Validates everything clients send |
 
 ## Requirements
@@ -70,7 +70,8 @@ src/
   app/
     api/auth/[...nextauth]/route.ts Auth.js endpoints
     page.tsx                        Home: sign-in, create a room, join with a code, your current seat
-    rooms/[code]/                   Room page: code, live members (member-list.tsx), join and leave
+    rooms/[code]/                   Room page: code, join and leave. room-live.tsx owns the socket;
+                                    member-list.tsx and chat-panel.tsx show what it receives
     socket-status.tsx               Client component that opens the socket
   components/                       Shared UI: button styles, the code field, submit buttons
   auth.ts                           Auth.js config (guest sign-in)
@@ -82,7 +83,8 @@ src/
   lib/room-code.ts                  Room code alphabet, normalizing and checking (browser-safe)
   server/io.ts                      Shares the Socket.IO server with Server Actions (getIo)
   server/rooms.ts                   Rooms and seats: create, join, leave, the join rate limit
-  server/presence.ts                room:enter, online and away, broadcasts, the grace sweep
+  server/presence.ts                room:enter, chat:send, online and away, broadcasts, the grace sweep
+  server/chat.ts                    Chat: store a message (10 per 10 seconds) and load the last 50
   server/grace.ts                   2-minute grace deadlines (a Redis sorted set)
   server/room-code.ts               Generates room codes (crypto.randomInt)
   server/actions/rooms.ts           Server Actions the pages call: create, join, leave
@@ -98,8 +100,9 @@ docs/design-guidelines.md           The look (Candy pop): colors, type, componen
 - `next dev` and `next start` can't host a WebSocket server, and Vercel's functions can't keep connections open. So `server.ts` runs Next.js and Socket.IO on the same HTTP server, and the browser connects to the same address it loaded the page from. That way the session cookie comes along.
 - When a socket connects, the server asks Auth.js (`/api/auth/session`) whose cookie it carries and stores the player on `socket.data.user`. Pages and sockets share one answer to "who is this?".
 - Socket.IO listens on `/socket.io/`. Next.js only handles WebSocket requests that match one of its routes, so don't add a page that matches that path, such as a catch-all route at the root.
-- Next.js bundles Server Actions and route handlers apart from `server.ts`, so importing the Socket.IO server would give them a second, empty copy. `server.ts` stores it on `globalThis` instead, and server code gets it with `getIo()` from `src/server/io.ts`. The database client is kept on `globalThis` the same way, so reloads don't open new pools.
+- Next.js bundles Server Actions and route handlers apart from `server.ts`, so importing the Socket.IO server would give them a second, empty copy. `server.ts` stores it on `globalThis` instead, and server code gets it with `getIo()` from `src/server/io.ts`. The database and Redis clients are kept on `globalThis` the same way, so reloads don't open new connections.
 - Presence: a player is online while one of their sockets has sent `room:enter` and sits in the room's Socket.IO room. When their last socket drops, the seat is held for 2 minutes: the deadline goes into a Redis sorted set, and `server.ts` checks it every 5 seconds and frees expired seats. On start it gives every open seat a deadline it doesn't already have, because a restart skips the disconnect handlers.
+- Chat: `chat:send` stores the message and answers the sending tab with it; every other tab in the room gets it as `chat:message`. Pages order messages by `id`, the server's order, never by arrival. The rate limit is a Redis sorted set of each player's sends in the last 10 seconds, checked and updated in one Lua script, so two tabs can't slip past it together.
 - Tests use Redis database 1, so the dev server's grace check can't touch their entries.
 - `server.ts` reads `.env` before anything else loads, so code it imports can use `DATABASE_URL` and `REDIS_URL` right away. Keep those variables in `.env`, not `.env.local`.
 
