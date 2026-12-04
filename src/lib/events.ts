@@ -10,10 +10,19 @@ export type EnterError = "not_found" | "closed" | "no_seat";
 export type EnterReply = { ok: true; snapshot: RoomSnapshot } | { ok: false; error: EnterError };
 export type ChatSendError = "invalid" | "rate_limited" | "no_seat";
 export type ChatSendReply = { ok: true; message: ChatMessage } | { ok: false; error: ChatSendError };
+/**
+ * The reply to every room master tool (hand over now; mute, unmute, ban and unban later).
+ * not_master: the caller isn't this room's master (checked first, whoever the target is).
+ * no_target: the player acted on holds no seat in the room. invalid: a bad payload, or acting on yourself.
+ */
+export type ModerationError = "not_master" | "no_target" | "invalid";
+export type ModerationReply = { ok: true } | { ok: false; error: ModerationError };
 
 export interface ClientToServerEvents {
   "room:enter": (payload: { code: string }, ack: (reply: EnterReply) => void) => void;
   "chat:send": (payload: { body: string }, ack: (reply: ChatSendReply) => void) => void;
+  // On success the whole room, the caller included, gets room:members with the new isMaster.
+  "room:transfer": (payload: { userId: string }, ack: (reply: ModerationReply) => void) => void;
 }
 
 export interface ServerToClientEvents {
@@ -25,6 +34,8 @@ export const MESSAGE_MAX_LENGTH = 500;
 
 // What clients send is untrusted: the server parses every payload with these before using it.
 export const RoomEnterPayload = z.object({ code: z.string().max(32) });
+// The player a room master tool acts on.
+export const TargetPayload = z.object({ userId: z.uuid() });
 // Zod counts UTF-16 units, never fewer than the database CHECK's char_length, so a body that passes here
 // always fits. Postgres text can't hold NUL, which would fail the insert instead of answering "invalid".
 export const ChatSendPayload = z.object({

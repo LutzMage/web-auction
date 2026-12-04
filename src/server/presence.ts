@@ -2,6 +2,7 @@ import type { Socket } from "socket.io";
 import {
   ChatSendPayload,
   RoomEnterPayload,
+  TargetPayload,
   type ClientToServerEvents,
   type EnterReply,
   type Member,
@@ -12,6 +13,7 @@ import { redis } from "@/lib/redis";
 import { lastMessages, sendMessage } from "./chat";
 import { clearGrace, GRACE_KEY, GRACE_MS, startGrace } from "./grace";
 import type { AppServer, SocketData } from "./io";
+import { transferMaster, type ModerationResult } from "./moderation";
 import { allSeats, currentSeat, leaveRoom, roomCodeStatus, seatedMembers } from "./rooms";
 
 type AppSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
@@ -67,6 +69,24 @@ export function registerRoomHandlers(io: AppServer): void {
         console.error("chat:send failed", err);
       }
     });
+
+    // The room master tools share one shape: { userId } in, a rule that checks everything from the
+    // database, and on success the new member list for the whole room. A refusal reaches only the caller.
+    const onTargetEvent = (event: "room:transfer", rule: (callerId: string, targetId: string) => Promise<ModerationResult>) =>
+      socket.on(event, async (payload, ack) => {
+        if (typeof ack !== "function") return;
+        try {
+          const parsed = TargetPayload.safeParse(payload);
+          if (!parsed.success) return ack({ ok: false, error: "invalid" });
+          const result = await rule(userId, parsed.data.userId);
+          if (!result.ok) return ack(result);
+          await broadcastMembers(io, result.roomId);
+          ack({ ok: true });
+        } catch (err) {
+          console.error(`${event} failed`, err);
+        }
+      });
+    onTargetEvent("room:transfer", transferMaster);
 
     // Socket.IO empties socket.rooms before "disconnect", so note them while it's still disconnecting.
     let rooms: string[] = [];

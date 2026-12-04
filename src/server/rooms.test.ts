@@ -153,6 +153,28 @@ describe("leaveRoom", () => {
     expect(row.closedAt).not.toBeNull(); // closed, not deleted
   });
 
+  test("the room master leaving passes the role to the longest-seated player of the current stay", async () => {
+    const { code, master, others } = await newRoom(4);
+    // others[0] sat down first but leaves and comes back, so others[1] has now been seated longest.
+    await leaveRoom(others[0]);
+    await joinRoom(others[0], code);
+
+    expect(await leaveRoom(master)).toMatchObject({ closed: false });
+    const room = await getOpenRoom(code);
+    expect(room!.masterId).toBe(others[1]);
+    expect(room!.members.map((m) => [m.userId, m.isMaster])).toEqual([
+      [others[1], true],
+      [others[2], false],
+      [others[0], false],
+    ]);
+  });
+
+  test("another player leaving doesn't move the role", async () => {
+    const { code, master, others } = await newRoom(3);
+    await leaveRoom(others[0]);
+    expect((await getOpenRoom(code))!.masterId).toBe(master);
+  });
+
   test("a player without a seat has nothing to leave", async () => {
     const [player] = await newPlayers(1);
     expect(await leaveRoom(player)).toBeNull();

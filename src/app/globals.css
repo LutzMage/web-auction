@@ -61,6 +61,23 @@ body {
   outline-offset: 3px;
 }
 
+/* Manage menu: sits under its button, right edges aligned, and flips above it when there's no room below.
+   Only where anchor positioning exists; elsewhere the browser's default centers the popover, which still works. */
+@supports (position-area: bottom) {
+  .manage-button {
+    anchor-name: var(--anchor);
+  }
+  .manage-menu {
+    position-anchor: var(--anchor);
+    position-area: bottom span-left;
+    position-try-fallbacks: flip-block;
+    inset: auto;
+    margin: 0.25rem 0;
+    width: max-content;
+    max-width: calc(100vw - 2rem);
+  }
+}
+
 /* The chat form is sticky at the bottom of the screen. Keeping focus scrolling this far clear of the
    bottom edge stops it covering a focused control (WCAG 2.4.11): form height plus room for its error line. */
 html {

@@ -359,3 +359,70 @@ describe("seeding on server start", () => {
     await clearGrace(b, playerB); // or a later sweep in this file would free it
   });
 });
+
+const masters = (members: Member[]) => members.filter((m) => m.isMaster).map((m) => m.userId);
+
+describe("room:transfer", () => {
+  test("the room master hands over from their socket, and everyone gets the new member list", async () => {
+    const { code, master, others } = await newRoom(3);
+    const { client: hosty } = await enter(master, code);
+    const { client: ana } = await enterSeenBy(hosty, others[0], code);
+    const seen = [nextMembers(hosty), nextMembers(ana)];
+    const { client: bruno } = await enter(others[1], code);
+    await Promise.all(seen);
+
+    const updates = [hosty, ana, bruno].map(nextMembers);
+    expect(await hosty.emitWithAck("room:transfer", { userId: others[0] })).toEqual({ ok: true });
+    for (const members of await Promise.all(updates)) expect(masters(members)).toEqual([others[0]]);
+  });
+
+  test("a refused hand-over answers only the caller and changes nothing", async () => {
+    const { code, master, others } = await newRoom(2);
+    const { client: hosty } = await enter(master, code);
+    const { client: ana } = await enterSeenBy(hosty, others[0], code);
+    const heard = vi.fn();
+    hosty.on("room:members", heard);
+    ana.on("room:members", heard);
+
+    // AC-10: a forged event from a player who isn't room master.
+    expect(await ana.emitWithAck("room:transfer", { userId: others[0] })).toEqual({ ok: false, error: "not_master" });
+    expect(await hosty.emitWithAck("room:transfer", { userId: "not-a-uuid" })).toEqual({ ok: false, error: "invalid" });
+    expect(await hosty.emitWithAck("room:transfer", null as never)).toEqual({ ok: false, error: "invalid" });
+    expect(await hosty.emitWithAck("room:transfer", { userId: master })).toEqual({ ok: false, error: "invalid" });
+    expect(heard).not.toHaveBeenCalled();
+    expect((await getOpenRoom(code))!.masterId).toBe(master);
+  });
+});
+
+describe("the room master's seat", () => {
+  test("their grace running out passes the role to the longest-seated player", async () => {
+    const { code, roomId, master, others } = await newRoom(3);
+    const { client } = await enter(others[1], code);
+    await expireGrace(roomId, master);
+
+    const update = nextMembers(client);
+    await sweepGrace(io);
+    expect(masters(await update)).toEqual([others[0]]);
+    expect(await currentSeat(master)).toBeNull();
+  });
+
+  test("a room master who is away keeps the role, and still has it after coming back in time", async () => {
+    const { code, roomId, master, others } = await newRoom(2);
+    const { client: hosty } = await enter(master, code);
+    const { client: ana } = await enterSeenBy(hosty, others[0], code);
+
+    const away = nextMembers(ana);
+    hosty.disconnect();
+    expect((await away).map((m) => [m.userId, m.isMaster, m.online])).toEqual([
+      [master, true, false],
+      [others[0], false, true],
+    ]);
+
+    const back = nextMembers(ana);
+    await enter(master, code);
+    expect(masters(await back)).toEqual([master]);
+    await sweepGrace(io);
+    expect(await deadline(roomId, master)).toBeNull();
+    expect((await getOpenRoom(code))!.masterId).toBe(master);
+  });
+});

@@ -163,7 +163,8 @@ async function takeSeat(userId: string, code: string): Promise<JoinResult> {
 }
 
 /**
- * Frees the player's seat, and closes the room when it was the last one. Null when they had no seat.
+ * Frees the player's seat, and closes the room when it was the last one. A room master's role passes to
+ * the player seated longest. Null when they had no seat.
  * With `roomId`, only a seat in that room: the grace sweep must not free a seat the player took since.
  */
 export async function leaveRoom(userId: string, roomId?: string): Promise<{ roomId: string; closed: boolean } | null> {
@@ -182,9 +183,25 @@ export async function leaveRoom(userId: string, roomId?: string): Promise<{ room
     if (!seat) return null;
 
     // Same row lock as takeSeat, taken before counting: a join that already counted this seat commits
-    // first and is counted here, so the room never closes with someone seated in it.
-    await tx.select({ id: rooms.id }).from(rooms).where(eq(rooms.id, seat.roomId)).for("update");
-    if ((await seatedIn(seat.roomId, tx)) > 0) return { roomId: seat.roomId, closed: false };
+    // first and is counted here, so the room never closes with someone seated in it. master_id is read
+    // under the lock too: a hand-over to this player that committed while we waited is seen, and passed on.
+    const [room] = await tx
+      .select({ masterId: rooms.masterId })
+      .from(rooms)
+      .where(eq(rooms.id, seat.roomId))
+      .for("update");
+    // Seated longest in the current stay: a rejoin is a new row with a new joined_at.
+    const [heir] = await tx
+      .select({ userId: roomMembers.userId })
+      .from(roomMembers)
+      .where(and(eq(roomMembers.roomId, seat.roomId), isNull(roomMembers.leftAt)))
+      .orderBy(asc(roomMembers.joinedAt))
+      .limit(1);
+    if (heir) {
+      // In this transaction, so the room is never without a seated master while players remain.
+      if (room.masterId === userId) await tx.update(rooms).set({ masterId: heir.userId }).where(eq(rooms.id, seat.roomId));
+      return { roomId: seat.roomId, closed: false };
+    }
 
     await tx.update(rooms).set({ closedAt: sql`now()` }).where(eq(rooms.id, seat.roomId));
     return { roomId: seat.roomId, closed: true };

@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChatMessage, Member } from "@/lib/events";
+import type { ChatMessage, Member, ModerationReply } from "@/lib/events";
 import { socket } from "@/lib/socket";
 import { ChatPanel, type Outgoing } from "./chat-panel";
 import { MemberList, type ListedMember } from "./member-list";
@@ -39,6 +39,21 @@ export function RoomLive({
   const nextLocalId = useRef(0);
   // Sends wait for the snapshot, so they go out in order after a fresh room:enter and never ahead of the snapshot that replaces the list.
   const entered = useRef(false);
+
+  // True once the role moves to us while we're on the page. Not on first load: then we already knew.
+  // Adjusted during render (React's pattern for state that follows other state), not in an effect.
+  const isMaster = members.some((m) => m.userId === me && m.isMaster);
+  const [wasMaster, setWasMaster] = useState(isMaster);
+  const [promoted, setPromoted] = useState(false);
+  if (isMaster !== wasMaster) {
+    setWasMaster(isMaster);
+    setPromoted(isMaster);
+  }
+
+  const transfer = useCallback(
+    (userId: string) => new Promise<ModerationReply>((resolve) => socket.emit("room:transfer", { userId }, resolve)),
+    [],
+  );
 
   const updateOutbox = useCallback((fn: (box: Outgoing[]) => Outgoing[]) => {
     outboxRef.current = fn(outboxRef.current);
@@ -158,7 +173,13 @@ export function RoomLive({
 
   return (
     <>
-      <MemberList members={members} me={me} reconnecting={reconnecting} />
+      <MemberList
+        members={members}
+        me={me}
+        reconnecting={reconnecting}
+        notice={promoted ? "You're now the room master" : undefined}
+        onTransfer={transfer}
+      />
       {/* Only seated players join the socket room, so only they get a chat. */}
       {live && (
         <ChatPanel
