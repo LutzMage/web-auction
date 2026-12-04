@@ -7,6 +7,7 @@ import {
   MESSAGE_MAX_LENGTH,
 } from "@/lib/events";
 import { secondaryButton, primaryButton } from "@/components/button-styles";
+import { time } from "./clock";
 import { SEAT_BG, type ListedMember } from "./member-list";
 
 // A message of ours the server hasn't confirmed. "queued" waits for the connection, "sending" waits for the ack.
@@ -21,16 +22,10 @@ const REASONS = {
   invalid: "Too long: a message can have up to 500 characters.",
   rate_limited: "You're sending too fast. Wait a few seconds, then retry.",
   no_seat: "You no longer have a seat in this room.",
+  muted: "You're muted.",
   dropped:
     "The connection dropped, so we can't tell if it arrived. Check the chat before you retry.",
 };
-
-// 24-hour local time, HH:MM.
-const time = (at: string | number) =>
-  new Date(at).toLocaleTimeString("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 
 export function ChatPanel({
   members,
@@ -38,6 +33,7 @@ export function ChatPanel({
   outbox,
   me,
   reconnecting,
+  mutedUntil,
   onSend,
   onRetry,
 }: {
@@ -46,6 +42,8 @@ export function ChatPanel({
   outbox: Outgoing[];
   me: string;
   reconnecting: boolean;
+  // The end of our active mute, or null. The page has already checked it against the clock.
+  mutedUntil: string | null;
   onSend: (body: string) => void;
   onRetry: (localId: number) => void;
 }) {
@@ -151,8 +149,15 @@ export function ChatPanel({
           />
         ))}
       </ol>
-      {/* Sticky so the box stays reachable at the bottom of a phone screen while the page scrolls. */}
-      <form
+      {/* Always mounted, so screen readers announce the text when it appears. */}
+      <div role="status">
+        {mutedUntil && (
+          <p className="rounded-chip bg-bubblegum p-3 font-semibold text-ink">You&apos;re muted until {time(mutedUntil)}</p>
+        )}
+      </div>
+      {/* Sticky so the box stays reachable at the bottom of a phone screen while the page scrolls. The draft
+          lives in this component's state, so what was typed is still there when the box comes back. */}
+      {!mutedUntil && <form
         onSubmit={submit}
         className="sticky bottom-0 -mx-1 flex flex-col gap-2 bg-surface px-1 pt-2"
       >
@@ -192,7 +197,7 @@ export function ChatPanel({
             Shorten it to send.
           </p>
         )}
-      </form>
+      </form>}
     </section>
   );
 }

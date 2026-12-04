@@ -2,9 +2,10 @@ import type { Socket } from "socket.io";
 import {
   ChatSendPayload,
   RoomEnterPayload,
+  TargetPayload,
   type ClientToServerEvents,
   type EnterReply,
-  type Member,
+  type RoomPeople,
   type ServerToClientEvents,
 } from "@/lib/events";
 import { normalizeRoomCode } from "@/lib/room-code";
@@ -12,7 +13,9 @@ import { redis } from "@/lib/redis";
 import { lastMessages, sendMessage } from "./chat";
 import { clearGrace, GRACE_KEY, GRACE_MS, startGrace } from "./grace";
 import type { AppServer, SocketData } from "./io";
-import { allSeats, currentSeat, leaveRoom, roomCodeStatus, seatedMembers } from "./rooms";
+import { banMember, muteMember, transferMaster, unbanMember, unmuteMember, type ModerationResult } from "./moderation";
+import { mutesOf } from "./mute";
+import { allSeats, bannedPlayers, currentSeat, leaveRoom, roomCodeStatus, seatedMembers } from "./rooms";
 
 type AppSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
 
@@ -20,11 +23,17 @@ const SWEEP_EVERY_MS = 5_000;
 const roomChannel = (roomId: string) => `room:${roomId}`;
 const userChannel = (userId: string) => `user:${userId}`;
 
+// The one place that builds members and bans, for both the room:enter snapshot and room:members.
 // Online means at least one of the player's sockets is in the room's channel: the sockets are the truth.
-async function membersWithPresence(io: AppServer, roomId: string): Promise<Member[]> {
-  const [members, sockets] = await Promise.all([seatedMembers(roomId), io.in(roomChannel(roomId)).fetchSockets()]);
+async function roomPeople(io: AppServer, roomId: string): Promise<RoomPeople> {
+  const [seated, sockets, bans] = await Promise.all([
+    seatedMembers(roomId),
+    io.in(roomChannel(roomId)).fetchSockets(),
+    bannedPlayers(roomId),
+  ]);
   const online = new Set(sockets.map((s) => s.data.user.id));
-  return members.map((m) => ({ ...m, online: online.has(m.userId) }));
+  const mutes = await mutesOf(roomId, seated.map((m) => m.userId));
+  return { members: seated.map((m, i) => ({ ...m, online: online.has(m.userId), mutedUntil: mutes[i] })), bans };
 }
 
 async function isOnline(io: AppServer, roomId: string, userId: string) {
@@ -32,7 +41,15 @@ async function isOnline(io: AppServer, roomId: string, userId: string) {
 }
 
 export async function broadcastMembers(io: AppServer, roomId: string): Promise<void> {
-  io.to(roomChannel(roomId)).emit("room:members", { members: await membersWithPresence(io, roomId) });
+  io.to(roomChannel(roomId)).emit("room:members", await roomPeople(io, roomId));
+}
+
+/** Tells the room a seat freed, then takes that player's tabs out of the room. */
+async function seatFreed(io: AppServer, userId: string, roomId: string): Promise<void> {
+  // Broadcast before taking their tabs out: this list without them is how their tabs learn the seat is
+  // gone (a tab that entered just before the sweep holds a snapshot with itself in it; a banned tab too).
+  await broadcastMembers(io, roomId);
+  io.in(userChannel(userId)).socketsLeave(roomChannel(roomId));
 }
 
 /** Attaches the room events. server.ts calls it after its auth middleware has set socket.data.user. */
@@ -68,6 +85,32 @@ export function registerRoomHandlers(io: AppServer): void {
       }
     });
 
+    // The room master tools share one shape: { userId } in, a rule that checks everything from the
+    // database, and on success the new member list for the whole room. A refusal reaches only the caller.
+    const onTargetEvent = (
+      event: "room:transfer" | "room:mute" | "room:unmute" | "room:ban" | "room:unban",
+      rule: (callerId: string, targetId: string) => Promise<ModerationResult>,
+      announce: (roomId: string, targetId: string) => Promise<void> = (roomId) => broadcastMembers(io, roomId),
+    ) =>
+      socket.on(event, async (payload, ack) => {
+        if (typeof ack !== "function") return;
+        try {
+          const parsed = TargetPayload.safeParse(payload);
+          if (!parsed.success) return ack({ ok: false, error: "invalid" });
+          const result = await rule(userId, parsed.data.userId);
+          if (!result.ok) return ack(result);
+          await announce(result.roomId, parsed.data.userId);
+          ack({ ok: true });
+        } catch (err) {
+          console.error(`${event} failed`, err);
+        }
+      });
+    onTargetEvent("room:transfer", transferMaster);
+    onTargetEvent("room:mute", muteMember); // called with two arguments: the mute starts on the server's clock
+    onTargetEvent("room:unmute", unmuteMember);
+    onTargetEvent("room:ban", banMember, (roomId, targetId) => seatFreed(io, targetId, roomId));
+    onTargetEvent("room:unban", unbanMember);
+
     // Socket.IO empties socket.rooms before "disconnect", so note them while it's still disconnecting.
     let rooms: string[] = [];
     socket.on("disconnecting", () => {
@@ -99,14 +142,14 @@ async function enterRoom(io: AppServer, socket: AppSocket, input: string): Promi
   await clearGrace(seat.roomId, userId);
 
   // Read after the join: a message stored from here on is either in these 50 or broadcast to this socket.
-  const [members, messages] = await Promise.all([membersWithPresence(io, seat.roomId), lastMessages(seat.roomId)]);
-  if (!members.some((m) => m.userId === userId)) {
-    // The sweep freed the seat (its deadline had passed) between our seat check and now.
+  const [people, messages] = await Promise.all([roomPeople(io, seat.roomId), lastMessages(seat.roomId)]);
+  if (!people.members.some((m) => m.userId === userId)) {
+    // The sweep (or a ban) freed the seat between our seat check and now.
     socket.leave(channel);
     return { ok: false, error: "no_seat" };
   }
-  socket.to(channel).emit("room:members", { members });
-  return { ok: true, snapshot: { code: seat.code, members, messages } };
+  socket.to(channel).emit("room:members", people);
+  return { ok: true, snapshot: { code: seat.code, ...people, messages } };
 }
 
 async function wentAway(io: AppServer, roomId: string, userId: string) {
@@ -123,10 +166,7 @@ export async function freeSeat(
 ): Promise<{ roomId: string; closed: boolean } | null> {
   const left = await leaveRoom(userId, roomId);
   if (!left) return null;
-  // Broadcast before taking their tabs out: a tab that entered just before the sweep freed the seat
-  // holds a snapshot with itself in it, and this list without it is how it learns the seat is gone.
-  await broadcastMembers(io, left.roomId);
-  io.in(userChannel(userId)).socketsLeave(roomChannel(left.roomId));
+  await seatFreed(io, userId, left.roomId);
   return left;
 }
 

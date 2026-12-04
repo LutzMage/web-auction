@@ -1,9 +1,10 @@
 import { and, asc, count, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { roomMembers, rooms, users } from "@/db/schema";
+import { roomBans, roomMembers, rooms, users } from "@/db/schema";
 import { isRoomCode, normalizeRoomCode } from "@/lib/room-code";
 import { redis } from "@/lib/redis";
 import { clearGrace, startGrace } from "./grace";
+import { clearMute } from "./mute";
 import { generateRoomCode } from "./room-code";
 
 export type RoomView = {
@@ -13,8 +14,9 @@ export type RoomView = {
   members: { userId: string; name: string; isMaster: boolean }[];
 };
 
-export type JoinError = "not_found" | "full" | "seated" | "rate_limited";
+export type JoinError = "not_found" | "full" | "seated" | "rate_limited" | "banned";
 type JoinResult = { ok: true; code: string; roomId: string } | { ok: false; error: JoinError };
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 const SEATS = 6;
 const FAILED_JOINS_ALLOWED = 10;
@@ -68,6 +70,25 @@ export function seatedMembers(roomId: string): Promise<RoomView["members"]> {
     .innerJoin(rooms, eq(rooms.id, roomMembers.roomId))
     .where(and(eq(roomMembers.roomId, roomId), isNull(roomMembers.leftAt)))
     .orderBy(asc(roomMembers.joinedAt));
+}
+
+/** Players banned from the room, oldest ban first. */
+export function bannedPlayers(roomId: string): Promise<{ userId: string; name: string }[]> {
+  return db
+    .select({ userId: roomBans.userId, name: users.name })
+    .from(roomBans)
+    .innerJoin(users, eq(users.id, roomBans.userId))
+    .where(eq(roomBans.roomId, roomId))
+    .orderBy(asc(roomBans.createdAt));
+}
+
+/** Whether the player is banned from the room. Also for the server-rendered room page. */
+export function isBanned(roomId: string, userId: string, q: Pick<typeof db, "select"> = db): Promise<boolean> {
+  return q
+    .select({ userId: roomBans.userId })
+    .from(roomBans)
+    .where(and(eq(roomBans.roomId, roomId), eq(roomBans.userId, userId)))
+    .then((rows) => rows.length > 0);
 }
 
 /** Whether a code belongs to an open room, only to closed ones, or to none. */
@@ -147,6 +168,9 @@ async function takeSeat(userId: string, code: string): Promise<JoinResult> {
         .where(and(eq(rooms.code, code), isNull(rooms.closedAt)))
         .for("update");
       if (!room) return { ok: false, error: "not_found" };
+      // Under the lock a ban takes too, so a ban committed before this point is seen here. Before the
+      // seat count, so a banned player hears "banned", not "full".
+      if (await isBanned(room.id, userId, tx)) return { ok: false, error: "banned" };
       if ((await seatedIn(room.id, tx)) >= SEATS) return { ok: false, error: "full" };
 
       await tx.insert(roomMembers).values({ roomId: room.id, userId });
@@ -163,32 +187,56 @@ async function takeSeat(userId: string, code: string): Promise<JoinResult> {
 }
 
 /**
- * Frees the player's seat, and closes the room when it was the last one. Null when they had no seat.
+ * Frees the player's seat, and closes the room when it was the last one. A room master's role passes to
+ * the player seated longest. Null when they had no seat.
  * With `roomId`, only a seat in that room: the grace sweep must not free a seat the player took since.
  */
 export async function leaveRoom(userId: string, roomId?: string): Promise<{ roomId: string; closed: boolean } | null> {
-  const left = await db.transaction(async (tx) => {
-    const [seat] = await tx
-      .update(roomMembers)
-      .set({ leftAt: sql`now()` })
-      .where(
-        and(
-          eq(roomMembers.userId, userId),
-          isNull(roomMembers.leftAt),
-          roomId === undefined ? undefined : eq(roomMembers.roomId, roomId),
-        ),
-      )
-      .returning({ roomId: roomMembers.roomId });
-    if (!seat) return null;
-
-    // Same row lock as takeSeat, taken before counting: a join that already counted this seat commits
-    // first and is counted here, so the room never closes with someone seated in it.
-    await tx.select({ id: rooms.id }).from(rooms).where(eq(rooms.id, seat.roomId)).for("update");
-    if ((await seatedIn(seat.roomId, tx)) > 0) return { roomId: seat.roomId, closed: false };
-
-    await tx.update(rooms).set({ closedAt: sql`now()` }).where(eq(rooms.id, seat.roomId));
-    return { roomId: seat.roomId, closed: true };
-  });
+  const left = await db.transaction((tx) => leaveRoomIn(tx, userId, roomId));
   if (left) await clearGrace(left.roomId, userId);
   return left;
+}
+
+/** leaveRoom inside the caller's transaction, for a ban. The caller clears the grace deadline after the commit. */
+export async function leaveRoomIn(tx: Tx, userId: string, roomId?: string): Promise<{ roomId: string; closed: boolean } | null> {
+  const [seat] = await tx
+    .update(roomMembers)
+    .set({ leftAt: sql`now()` })
+    .where(
+      and(
+        eq(roomMembers.userId, userId),
+        isNull(roomMembers.leftAt),
+        roomId === undefined ? undefined : eq(roomMembers.roomId, roomId),
+      ),
+    )
+    .returning({ roomId: roomMembers.roomId });
+  if (!seat) return null;
+
+  // Same row lock as takeSeat, taken before counting: a join that already counted this seat commits
+  // first and is counted here, so the room never closes with someone seated in it. master_id is read
+  // under the lock too: a hand-over to this player that committed while we waited is seen, and passed on.
+  const [room] = await tx
+    .select({ masterId: rooms.masterId })
+    .from(rooms)
+    .where(eq(rooms.id, seat.roomId))
+    .for("update");
+  // Seated longest in the current stay: a rejoin is a new row with a new joined_at.
+  const [heir] = await tx
+    .select({ userId: roomMembers.userId })
+    .from(roomMembers)
+    .where(and(eq(roomMembers.roomId, seat.roomId), isNull(roomMembers.leftAt)))
+    .orderBy(asc(roomMembers.joinedAt))
+    .limit(1);
+  if (heir) {
+    // In this transaction, so the room is never without a seated master while players remain. The mute
+    // goes under the lock too, so a mute by the old master can't land after it (see muteMember).
+    if (room.masterId === userId) {
+      await tx.update(rooms).set({ masterId: heir.userId }).where(eq(rooms.id, seat.roomId));
+      await clearMute(seat.roomId, heir.userId); // a room master can't be muted
+    }
+    return { roomId: seat.roomId, closed: false };
+  }
+
+  await tx.update(rooms).set({ closedAt: sql`now()` }).where(eq(rooms.id, seat.roomId));
+  return { roomId: seat.roomId, closed: true };
 }

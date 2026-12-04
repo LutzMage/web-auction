@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { messages, users } from "@/db/schema";
-import type { ChatMessage, ChatSendError } from "@/lib/events";
+import type { ChatMessage, ChatSendReply } from "@/lib/events";
 import { redis } from "@/lib/redis";
+import { mutesOf } from "./mute";
 import { currentSeat } from "./rooms";
 
 const HISTORY = 50;
@@ -50,9 +51,12 @@ export async function sendMessage(
   userId: string,
   body: string,
   now = Date.now(),
-): Promise<{ ok: true; roomId: string; message: ChatMessage } | { ok: false; error: ChatSendError }> {
+): Promise<{ ok: true; roomId: string; message: ChatMessage } | Extract<ChatSendReply, { ok: false }>> {
   const seat = await currentSeat(userId);
   if (!seat) return { ok: false, error: "no_seat" };
+  // Before the rate limit, so refused messages don't use up the player's 10 per 10 seconds.
+  const [mutedUntil] = await mutesOf(seat.roomId, [userId], now);
+  if (mutedUntil) return { ok: false, error: "muted", mutedUntil };
   // Only accepted sends count: a refused one takes no slot, so a retry works once the oldest send ages out.
   if (!(await takeSlot(userId, now))) return { ok: false, error: "rate_limited" };
 

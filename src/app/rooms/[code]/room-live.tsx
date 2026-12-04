@@ -2,10 +2,11 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChatMessage, Member } from "@/lib/events";
+import type { BannedPlayer, ChatMessage, Member, ModerationReply } from "@/lib/events";
 import { socket } from "@/lib/socket";
 import { ChatPanel, type Outgoing } from "./chat-panel";
-import { MemberList, type ListedMember } from "./member-list";
+import { useClockAt, isMuted } from "./clock";
+import { MemberList, type ListedMember, type ModerationEvent } from "./member-list";
 
 // Newest last, in the server's order (id), one copy per id. Arrival order and duplicates don't matter.
 const merge = (list: ChatMessage[], m: ChatMessage) =>
@@ -27,6 +28,8 @@ export function RoomLive({
 }) {
   const router = useRouter();
   const [members, setMembers] = useState<ListedMember[]>(initialMembers);
+  // Banned players. Only the room master's page shows them.
+  const [bans, setBans] = useState<BannedPlayer[]>([]);
   // Confirmed messages. Every snapshot replaces them.
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   // Our own messages the server hasn't confirmed. They survive snapshots.
@@ -39,6 +42,26 @@ export function RoomLive({
   const nextLocalId = useRef(0);
   // Sends wait for the snapshot, so they go out in order after a fresh room:enter and never ahead of the snapshot that replaces the list.
   const entered = useRef(false);
+
+  // True once the role moves to us while we're on the page. Not on first load: then we already knew.
+  // Adjusted during render (React's pattern for state that follows other state), not in an effect.
+  const isMaster = members.some((m) => m.userId === me && m.isMaster);
+  const [wasMaster, setWasMaster] = useState(isMaster);
+  const [promoted, setPromoted] = useState(false);
+  if (isMaster !== wasMaster) {
+    setWasMaster(isMaster);
+    setPromoted(isMaster);
+  }
+
+  const moderate = useCallback(
+    (event: ModerationEvent, userId: string) =>
+      new Promise<ModerationReply>((resolve) => socket.emit(event, { userId }, resolve)),
+    [],
+  );
+
+  // Re-renders once when the next mute ends, so tags and the message box come back by themselves.
+  const now = useClockAt(members.map((m) => m.mutedUntil));
+  const myMute = members.find((m) => m.userId === me)?.mutedUntil;
 
   const updateOutbox = useCallback((fn: (box: Outgoing[]) => Outgoing[]) => {
     outboxRef.current = fn(outboxRef.current);
@@ -102,6 +125,7 @@ export function RoomLive({
         if (reply.ok) {
           entered.current = true;
           setMembers(reply.snapshot.members);
+          setBans(reply.snapshot.bans);
           // A chat:message can arrive just before this reply: keep what is newer than the snapshot.
           const { messages } = reply.snapshot;
           const last = messages.at(-1)?.id ?? 0;
@@ -115,8 +139,9 @@ export function RoomLive({
           router.refresh();
         }
       });
-    const onMembers = ({ members }: { members: Member[] }) => {
+    const onMembers = ({ members, bans }: { members: Member[]; bans: BannedPlayer[] }) => {
       setMembers(members);
+      setBans(bans);
       // Our seat was freed while we were connected (the grace ran out): let the server render the new state.
       if (!members.some((m) => m.userId === me)) router.refresh();
     };
@@ -158,7 +183,15 @@ export function RoomLive({
 
   return (
     <>
-      <MemberList members={members} me={me} reconnecting={reconnecting} />
+      <MemberList
+        members={members}
+        bans={bans}
+        me={me}
+        reconnecting={reconnecting}
+        notice={promoted ? "You're now the room master" : undefined}
+        now={now}
+        onModerate={moderate}
+      />
       {/* Only seated players join the socket room, so only they get a chat. */}
       {live && (
         <ChatPanel
@@ -167,6 +200,7 @@ export function RoomLive({
           outbox={outbox}
           me={me}
           reconnecting={reconnecting}
+          mutedUntil={isMuted(myMute, now) ? myMute! : null}
           onSend={send}
           onRetry={retry}
         />
