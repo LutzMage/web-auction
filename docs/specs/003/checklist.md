@@ -65,21 +65,21 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 - [x] **frontend:** Offers in the polite live region, keyboard use, and 360px.
 - [x] **frontend:** End-to-end tests: a bidding war, `/bid`, a refused offer, and AC-15.
 - [x] **qa:** Run the gates.
-- [ ] **user:** Check AC-03, AC-04, AC-05, AC-07, AC-08, AC-09, AC-10, AC-11, AC-13 and AC-15 by hand.
+- [x] **user:** Check AC-03, AC-04, AC-05, AC-07, AC-08, AC-09, AC-10, AC-11, AC-13 and AC-15 by hand.
 
 ## Phase 4: Documentation
 
-- [ ] **lead:** README: the new events, `src/server/auction.ts`, the three tables, the Redis keys and the sweep.
-- [ ] **lead:** Record in the spec and the plan anything the build changed, starting with the sweep in place of the timer.
-- [ ] **lead:** Set milestone 3 to `Done` in the roadmap once the spec is `Done`.
+- [x] **lead:** README: the new events, `src/server/auction.ts`, the three tables, the Redis keys and the sweep.
+- [x] **lead:** Record in the spec and the plan anything the build changed, starting with the sweep in place of the timer.
+- [x] **lead:** Set milestone 3 to `Done` in the roadmap once the spec is `Done`.
 
 ## Phase 5: Quality gates
 
-- [ ] **qa:** `npm run lint`
-- [ ] **qa:** `npx tsc --noEmit`
-- [ ] **qa:** `npm test`
-- [ ] **qa:** `npm run build`
-- [ ] **qa:** `npm run test:e2e -- --workers=2` (with the dev server running and answering)
+- [x] **qa:** `npm run lint`
+- [x] **qa:** `npx tsc --noEmit`
+- [x] **qa:** `npm test`
+- [x] **qa:** `npm run build`
+- [x] **qa:** `npm run test:e2e -- --workers=2` (with the dev server running and answering)
 
 ## Phase 6: Manual acceptance
 
@@ -97,7 +97,7 @@ Only the user checks these. Use three players (Hosty, Ana and Bruno), each in th
 - [x] AC-10: A restart during an auction
 - [x] AC-11: A late offer
 - [x] AC-12: Items sell once, and running out
-- [ ] AC-13: Keyboard only, and 360px wide
+- [x] AC-13: Keyboard only, and 360px wide
 - [x] AC-14: The marking order
 - [x] AC-15: A lone offer at the starting price wins (clarification 01)
-- [ ] **user:** Commit the work. The lead then sets the spec to `Done`.
+- [x] **user:** Commit the work. The lead then sets the spec to `Done`.

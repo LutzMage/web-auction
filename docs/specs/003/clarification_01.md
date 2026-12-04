@@ -2,7 +2,7 @@
 
 | Spec | Plan | Checklist | Status |
 | --- | --- | --- | --- |
-| [spec.md](spec.md) | [plan.md](plan.md) | [checklist.md](checklist.md) | In progress |
+| [spec.md](spec.md) | [plan.md](plan.md) | [checklist.md](checklist.md) | Done |
 
 ## What changes
 
@@ -28,7 +28,7 @@ Only the `too_low` row changes. The checks keep their order:
 
 | Check | Refused with |
 | --- | --- |
-| Before the first offer, the amount is at least the starting price. After it, the amount is at least $1 more than the current offer | `too_low`, with the current offer, or the starting price while there is none |
+| Before the first offer, the amount is at least the starting price. After it, the amount is at least $1 more than the current offer | `too_low`, with the current offer (`null` before the first) and the minimum the server accepts now. Built with both, because one number was ambiguous on a page with stale state |
 
 `highest` can't happen before the first offer, because nobody holds it.
 
@@ -43,7 +43,7 @@ Only the `too_low` row changes. The checks keep their order:
   - The offer box says "No offers yet".
   - In Phase 3 the button reads **Bid $100**, the starting price, for every player, the marked one included.
 - **Running, after an offer:** the current offer and who made it, as today. The marked line stays, so everyone knows who buys if bidding stops.
-- **Screen readers:** the start is announced as "Tiger Queen is up at $100. Ana is marked". The sale is announced as before: "Sold to Ana for $100".
+- **Screen readers:** the start is announced as "Tiger Queen is up at $100. Ana is marked". The sale is announced as "Tiger Queen sold to Ana for $100". The build added the item's name so two sales never read the same.
 
 ### Acceptance criteria
 

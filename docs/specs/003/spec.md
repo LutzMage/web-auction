@@ -2,7 +2,7 @@
 
 | Author | Spec ID | Status | Branch | Last Updated |
 | --- | --- | --- | --- | --- |
-| Camilo C. Pacheco | 003 | In progress | `feature/one-auction` | 2026-12-04 |
+| Camilo C. Pacheco | 003 | Done | `feature/one-auction` | 2026-12-04 |
 
 Changed by [clarification 01](clarification_01.md): an auction starts with no offer, and the marked player's forced bid only applies when the countdown runs out with nobody offering.
 
@@ -37,9 +37,9 @@ An offer counts only if all of these hold. The server checks them in this order 
 | The amount is a positive whole number of dollars | `invalid` |
 | The bidder holds a seat in a room | `no_seat` |
 | An auction is running in that room | `no_auction` |
-| It arrived before the countdown ended, by the server's clock | `ended` |
+| It arrived before the countdown ended, by the server's clock, and before the closer claimed the auction | `ended` |
 | The bidder doesn't already hold the highest offer | `highest` |
-| Before the first offer, the amount is at least the starting price. After it, the amount is at least $1 more than the current offer | `too_low`, with the current offer, or the starting price while there is none |
+| Before the first offer, the amount is at least the starting price. After it, the amount is at least $1 more than the current offer | `too_low`, with the current offer (`null` before the first) and the minimum the server accepts now |
 | The bidder has that much money | `too_much`, with their money |
 
 - **Anyone seated can make the first offer**, the marked player included, at the starting price or more. `highest` can't happen before it, because nobody holds an offer.
@@ -53,7 +53,7 @@ An offer counts only if all of these hold. The server checks them in this order 
 ### The countdown and the sale
 
 - The countdown is **10 seconds** from the start, and again from every accepted offer.
-- When it reaches zero, the **highest offer wins**. **With no offer, the marked player buys at the starting price**: the forced bid. It's binding like any offer, so it applies even if the marked player has left, lost their seat or been banned. In one database transaction, the buyer pays the price and the sale is recorded. The sale carries the auction's id, so closing the same auction twice records nothing the second time. That covers a timer and a restart both trying to close it.
+- When it reaches zero, the **highest offer wins**. **With no offer, the marked player buys at the starting price**: the forced bid. It's binding like any offer, so it applies even if the marked player has left, lost their seat or been banned. In one database transaction, the buyer pays the price and the sale is recorded. The sale carries the auction's id, so closing the same auction twice records nothing the second time. That covers two sweeps, or a sweep and a restart, both trying to close it.
 - Every auction ends in exactly one sale.
 - An item sells **once per room**. It doesn't come up again in that room.
 - **A restart during an auction** (in development, saving server code) doesn't lose it. The auction lives in Redis. When the server starts, it picks up running auctions. One whose countdown ended while the server was down closes at once with the highest offer it had.
@@ -76,6 +76,7 @@ flowchart TD
 - A player gets **$500** the first time they take a seat in a room. Money and items belong to the player **in that room**. They keep them if they leave and come back, until the room closes. Milestone 4 will give each game its own money.
 - Money only changes when a sale closes. It isn't held while an offer stands. A player holds at most one seat, and a room runs one auction at a time, so an offer can't be spent twice.
 - Everyone sees every seated player's money and how many items they've bought.
+- **Money runs out before items.** The 34 starting prices add up to $3,180, and a full room of 6 holds $3,000. So a room ends with "Nobody can pay for an item" long before "No items left". Milestone 4 decides the balance.
 
 ### With the room master tools (spec 002)
 
@@ -105,8 +106,15 @@ New tables in PostgreSQL, owned by the DB expert. Amounts are whole dollars.
 
 - **Socket events with acknowledgements**, like the spec 002 tools. Players act from the live room page, which already holds the socket, and an offer needs an answer in milliseconds.
 - **Offers are checked and applied in one Lua script** in Redis: compare with the current offer, check the countdown hasn't ended and the bidder isn't the highest, then write the new offer and the new end time. Redis runs a script without interleaving, so two offers at the same moment apply one after the other. The bidder's money comes from PostgreSQL before the script. It can't change during the auction, because money only moves when a sale closes.
-- **The server closes each auction** with a timer set to the end of the countdown. It's set again whenever an offer moves the end. When the server starts, it closes overdue auctions and sets timers for the rest. Running one server process is already a decision in the intent.
-- **The sale** is one PostgreSQL transaction: insert the sale, then take the price from the buyer's wallet. The auction leaves Redis only after that commits. If the server stops in between, the restart closes the auction again, and the sale's primary key turns the repeat into a no-op.
+  - The server reads which auction is running before it reads the money, and the script refuses with `ended` if the auction has changed since. An offer sent as one auction closes can't land on the next one with the money from before that sale.
+- **The server closes auctions with a sweep every 250 ms**, not a timer per auction. It finds overdue auctions in a Redis sorted set scored by end time, the same way the grace sweep finds expired seats.
+  - **Claiming:** a Lua script checks the end time and marks the auction closing in the same step. An offer refuses a closing auction with `ended`, even if it arrives just before the end time.
+  - **Why a sweep:** there's no timer to set again on every offer.
+  - **After a restart:** the first pass closes whatever ended while the server was down.
+  - **The cost:** the 250 ms only delays the "Sold" message. Late offers are refused by the end time, not by the sweep.
+  - Running one server process is already a decision in the intent.
+- **The sale** is one PostgreSQL transaction: lock the room's row, insert the sale, then take the price from the buyer's wallet. The auction leaves Redis only after that commits. If the server stops in between, the restart closes the auction again, and the sale's primary key turns the repeat into a no-op.
+  - The lock orders the sale against the last player leaving. If the room has closed first, nothing is sold.
 - **The countdown on the pages:** the server sends when the countdown ends and its own current time. Each page measures its clock's offset from that, so a page with a wrong clock still shows the right seconds. The server never trusts the page's time.
 - **`useOptimistic`** shows your own offer at once as pending, and rolls it back with the server's reason if refused.
 
@@ -142,8 +150,10 @@ A panel on the room page, above the chat, for every seated player:
   - an amount field with its own **Bid** button for any amount;
   - while you hold the highest offer, they're replaced by "You have the highest offer";
   - when you can't afford the smallest raise, they're replaced by "You can't raise: you have $120".
-- **Your offer** shows at once as pending. If the server refuses it, it disappears and the reason shows under the bid box, for example "Bruno offered more: the offer is now $160", or "Too late: the auction has ended".
-- **Screen readers** hear the start, accepted offers and the sale in a polite live region: "Tiger Queen is up at $100. Ana is marked", "Bruno offers $160", "Sold to Bruno for $160". The countdown isn't announced every second.
+- **Your offer** shows at once as pending. If the server refuses it, it disappears and the reason shows under the bid box, for example "Bruno offered more: the offer is now $160. Offer at least $161.", or "Too late: the auction has ended". The name comes from the page's latest state. If that's older than the refusal, the text says "Someone offered more".
+- **No answer in 5 seconds:** a start or an offer that gets no answer shows "Couldn't start the auction. Try again." or "Couldn't send your offer. Try again.". Sending again is safe: a second start gets `running`, and if the first offer did land, the repeat is refused with `highest`.
+- **Screen readers** hear the start, accepted offers and the sale in a polite live region: "Tiger Queen is up at $100. Ana is marked", "Bruno offers $160", "Tiger Queen sold to Bruno for $160". The item's name keeps two sales from reading the same, because a screen reader skips a line that repeats. The countdown isn't announced every second.
+- **The card picture** is served as it is, without Next's image optimizer: the files are already sized for the panel, and the optimizer left the card blank for a few seconds the first time it was shown.
 
 ### `/bid` in the chat
 

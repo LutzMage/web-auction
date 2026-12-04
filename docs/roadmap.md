@@ -13,7 +13,7 @@ The number is the suggested order. "Needs" lists the milestones that must be don
 | 0 | [Foundation](#0-foundation) | none | Done | |
 | 1 | [Lobby](#1-lobby) | [001](specs/001/spec.md) | Done | 0 |
 | 2 | [Room master tools](#2-room-master-tools) | [002](specs/002/spec.md) | Done | 1 |
-| 3 | [One auction](#3-one-auction) | [003](specs/003/spec.md) | In progress | 1 |
+| 3 | [One auction](#3-one-auction) | [003](specs/003/spec.md) | Done | 1 |
 | 4 | [A full game](#4-a-full-game) | 004 | Not started | 3 |
 | 5 | [Auction master in the chat](#5-auction-master-in-the-chat) | 005 | Not started | 3 |
 | 6 | [Camera and microphone](#6-camera-and-microphone) | 006 | Not started | 2 |
@@ -81,6 +81,13 @@ Done with [spec 001](specs/001/spec.md): 6 seats per room, and 6-character codes
 
 ## 3. One auction
 
+Done with [spec 003](specs/003/spec.md):
+- **Money and items:** $500 per player per room, and 34 sharp-tcg cards as items.
+- **Opening:** auctions start with no offer, and anyone can offer the starting price.
+- **The forced bid:** the marked player buys at the starting price only if nobody offers. The mark moves in seat order.
+- **Raises:** the smallest raise is $1.
+- **Visibility:** everyone sees everyone's money.
+
 **Goal:** one item is sold by the rules, using the bid box.
 
 - An item goes up with a starting price. The server marks a player, who opens the auction at that price.
@@ -105,7 +112,7 @@ Done with [spec 001](specs/001/spec.md): 6 seats per room, and 6-character codes
 
 **Learn:** the game loop as a state machine, game state that survives restarts, and transactions for the final results.
 
-**Decide first:** the rest of the open questions in the intent (spec 003 already settles the marked player order): what makes a collection, whether finished players keep bidding, when a player counts as out of money, what happens when the items or the active players run out, the tiebreaker, a ban during a game, and joining a game already running.
+**Decide first:** the rest of the open questions in the intent (spec 003 already settles the marked player order): the money and the prices (spec 003 gives $500 a player, so a full room's $3,000 can't buy all 34 items, whose starting prices add up to $3,180), the points for owning several items of one family, what makes a collection, whether finished players keep bidding, when a player counts as out of money, what happens when the items or the active players run out, the tiebreaker, a ban during a game, and joining a game already running.
 
 **Demo:** three players play a short game to the end, and the right player wins.
 
