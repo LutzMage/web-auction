@@ -13,7 +13,7 @@ The number is the suggested order. "Needs" lists the milestones that must be don
 | 0 | [Foundation](#0-foundation) | none | Done | |
 | 1 | [Lobby](#1-lobby) | [001](specs/001/spec.md) | Done | 0 |
 | 2 | [Room master tools](#2-room-master-tools) | [002](specs/002/spec.md) | Done | 1 |
-| 3 | [One auction](#3-one-auction) | 003 | Not started | 1 |
+| 3 | [One auction](#3-one-auction) | [003](specs/003/spec.md) | In progress | 1 |
 | 4 | [A full game](#4-a-full-game) | 004 | Not started | 3 |
 | 5 | [Auction master in the chat](#5-auction-master-in-the-chat) | 005 | Not started | 3 |
 | 6 | [Camera and microphone](#6-camera-and-microphone) | 006 | Not started | 2 |
@@ -105,7 +105,7 @@ Done with [spec 001](specs/001/spec.md): 6 seats per room, and 6-character codes
 
 **Learn:** the game loop as a state machine, game state that survives restarts, and transactions for the final results.
 
-**Decide first:** the rest of the open questions in the intent: the marked player order, what makes a collection, whether finished players keep bidding, when a player counts as out of money, what happens when the items or the active players run out, the tiebreaker, a ban during a game, and joining a game already running.
+**Decide first:** the rest of the open questions in the intent (spec 003 already settles the marked player order): what makes a collection, whether finished players keep bidding, when a player counts as out of money, what happens when the items or the active players run out, the tiebreaker, a ban during a game, and joining a game already running.
 
 **Demo:** three players play a short game to the end, and the right player wins.
 

@@ -3,8 +3,9 @@ import type { AddressInfo } from "node:net";
 import { Server } from "socket.io";
 import { io as connectClient, type Socket } from "socket.io-client";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { users } from "@/db/schema";
+import { items, roomWallets, sales, users } from "@/db/schema";
 import type { ChatMessage, ClientToServerEvents, EnterReply, Member, RoomPeople, ServerToClientEvents } from "@/lib/events";
 import { redis } from "@/lib/redis";
 import { sendMessage } from "./chat";
@@ -125,8 +126,8 @@ describe("room:enter", () => {
       snapshot: {
         code,
         members: [
-          { userId: master, name: "player", isMaster: true, online: true, mutedUntil: null },
-          { userId: others[0], name: "player", isMaster: false, online: false, mutedUntil: null },
+          { userId: master, name: "player", isMaster: true, online: true, mutedUntil: null, money: 500, items: 0 },
+          { userId: others[0], name: "player", isMaster: false, online: false, mutedUntil: null, money: 500, items: 0 },
         ],
         bans: [],
         messages: [],
@@ -145,6 +146,24 @@ describe("room:enter", () => {
       [master, true],
       [others[0], true],
     ]);
+  });
+
+  test("the snapshot and room:members carry each member's money and items", async () => {
+    const { code, roomId, master, others } = await newRoom(2);
+    await db.update(roomWallets).set({ money: 460 }).where(and(eq(roomWallets.roomId, roomId), eq(roomWallets.userId, others[0])));
+    const [item] = await db.select({ id: items.id }).from(items).limit(1); // seeded by migration 0005
+    await db.insert(sales).values({ id: crypto.randomUUID(), roomId, itemId: item.id, buyerId: others[0], markedId: master, price: 40 });
+    const wallets = (members: Member[]) => members.map((m) => [m.userId, m.money, m.items]);
+    const expected = [
+      [master, 500, 0],
+      [others[0], 460, 1],
+    ];
+
+    const { client: first, reply } = await enter(master, code);
+    expect(reply.ok && wallets(reply.snapshot.members)).toEqual(expected);
+    const update = nextMembers(first);
+    await enter(others[0], code);
+    expect(wallets(await update)).toEqual(expected);
   });
 
   test("refuses a player without a seat, an unknown or bad code, and a closed room", async () => {

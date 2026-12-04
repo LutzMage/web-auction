@@ -14,7 +14,7 @@ const unbanButtonId = (userId: string) => `unban-${userId}`;
 export const SEAT_BG = ["bg-seat-1", "bg-seat-2", "bg-seat-3", "bg-seat-4", "bg-seat-5", "bg-seat-6"];
 
 // The server-rendered list doesn't know who is online yet, so `online` is optional until the socket answers.
-// The same goes for `mutedUntil`.
+// The same goes for `mutedUntil`. `money` and `items` come with the first render, so they're required.
 export type ListedMember = Omit<Member, "online" | "mutedUntil"> & { online?: boolean; mutedUntil?: string | null };
 
 export type ModerationEvent = "room:transfer" | "room:mute" | "room:unmute" | "room:ban" | "room:unban";
@@ -79,7 +79,14 @@ export function MemberList({
                 {m.name}
                 {m.userId === me && <span className="font-normal text-ink-soft"> (you)</span>}
               </span>
-              {m.online !== undefined && <Presence online={m.online} />}
+              {/* One wrapping line, so money and items fall to a second line at 360px instead of squeezing the name. */}
+              <span className="flex flex-wrap items-center gap-x-3 text-sm font-medium text-ink-soft">
+                {m.online !== undefined && <Presence online={m.online} />}
+                <span>${m.money}</span>
+                <span>
+                  {m.items} {m.items === 1 ? "item" : "items"}
+                </span>
+              </span>
             </span>
             {m.isMaster && <span className="rounded-full bg-lemon px-3 py-1 text-sm font-semibold">Room master</span>}
             {/* Text, not only color: "Muted until 21:45". */}
@@ -141,7 +148,7 @@ export function MemberList({
 // The word is the signal; the dot (solid or hollow) only matches it.
 function Presence({ online }: { online: boolean }) {
   return (
-    <span className="flex items-center gap-1.5 text-sm font-medium text-ink-soft">
+    <span className="flex items-center gap-1.5">
       <span
         aria-hidden="true"
         className={`size-2.5 shrink-0 rounded-full ${online ? "bg-success" : "border-2 border-ink-soft"}`}

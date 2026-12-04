@@ -1,8 +1,19 @@
 // The Socket.IO contract, shared by server.ts, src/server/ and the pages. Browser-safe.
 import { z } from "zod";
 
-/** `mutedUntil`: when the player's mute ends (ISO 8601, server time), or null. A mute ends without an event: compare with the clock. */
-export type Member = { userId: string; name: string; isMaster: boolean; online: boolean; mutedUntil: string | null };
+/**
+ * `mutedUntil`: when the player's mute ends (ISO 8601, server time), or null. A mute ends without an event: compare with the clock.
+ * `money`: their money in this room, whole dollars. `items`: how many items they've bought in this room.
+ */
+export type Member = {
+  userId: string;
+  name: string;
+  isMaster: boolean;
+  online: boolean;
+  mutedUntil: string | null;
+  money: number;
+  items: number;
+};
 /** A stored chat message. `id` is the server's order: sort by it, never by arrival. `sentAt` is the server's time, ISO 8601. */
 export type ChatMessage = { id: number; userId: string; name: string; body: string; sentAt: string };
 /** A player banned from the room. Every page gets the list; only the room master's page shows it. */
