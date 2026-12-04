@@ -4,6 +4,7 @@ import { roomBans, roomMembers, rooms, roomWallets, sales, users } from "@/db/sc
 import type { Member } from "@/lib/events";
 import { isRoomCode, normalizeRoomCode } from "@/lib/room-code";
 import { redis } from "@/lib/redis";
+import { dropAuction } from "./auction";
 import { clearGrace, startGrace } from "./grace";
 import { clearMute } from "./mute";
 import { generateRoomCode } from "./room-code";
@@ -213,6 +214,8 @@ async function takeSeat(userId: string, code: string): Promise<JoinResult> {
 export async function leaveRoom(userId: string, roomId?: string): Promise<{ roomId: string; closed: boolean } | null> {
   const left = await db.transaction((tx) => leaveRoomIn(tx, userId, roomId));
   if (left) await clearGrace(left.roomId, userId);
+  // The room lock orders a sale racing this: one that locks first sells; one that locks after sees the room closed.
+  if (left?.closed) await dropAuction(left.roomId);
   return left;
 }
 

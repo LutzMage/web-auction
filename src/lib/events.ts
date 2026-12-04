@@ -20,8 +20,33 @@ export type ChatMessage = { id: number; userId: string; name: string; body: stri
 export type BannedPlayer = { userId: string; name: string };
 /** The room's people: members in seat order, bans oldest first. room:members and the snapshot carry the same. */
 export type RoomPeople = { members: Member[]; bans: BannedPlayer[] };
+/** What goes up for auction. Its picture is /items/<id>.webp. Amounts are whole dollars. */
+export type AuctionItem = { id: string; name: string; family: string; startingPrice: number };
+/** A player named by an auction, with their name: they may have left the room since. */
+export type AuctionPlayer = { userId: string; name: string };
+/**
+ * The room's auction, in auction:state and the snapshot.
+ * - running: the marked player opened at item.startingPrice; `offer` is the current offer, held by `bidder`.
+ *   `endsAt` and `serverNow` are ms since the epoch on the server's clock: keep offset = serverNow - Date.now()
+ *   when it arrives, and show endsAt - (Date.now() + offset). endsAt can already be past while the sale closes.
+ * - sold: no auction runs; the room's last sale. `id` is that auction's id.
+ * - none: no auction has run in this room yet.
+ */
+export type AuctionState =
+  | {
+      status: "running";
+      id: string;
+      item: AuctionItem;
+      marked: AuctionPlayer;
+      offer: number;
+      bidder: AuctionPlayer;
+      endsAt: number;
+      serverNow: number;
+    }
+  | { status: "sold"; id: string; item: AuctionItem; buyer: AuctionPlayer; price: number }
+  | { status: "none" };
 // messages are the room's last 50, oldest first
-export type RoomSnapshot = RoomPeople & { code: string; messages: ChatMessage[] };
+export type RoomSnapshot = RoomPeople & { code: string; messages: ChatMessage[]; auction: AuctionState };
 export type EnterError = "not_found" | "closed" | "no_seat";
 export type EnterReply = { ok: true; snapshot: RoomSnapshot } | { ok: false; error: EnterError };
 export type ChatSendError = "invalid" | "rate_limited" | "no_seat" | "muted";
@@ -37,6 +62,13 @@ export type ChatSendReply =
  */
 export type ModerationError = "not_master" | "no_target" | "invalid";
 export type ModerationReply = { ok: true } | { ok: false; error: ModerationError };
+/**
+ * Checked in this order. not_master: the caller isn't this room's master (or has no seat). running: an
+ * auction runs (or is closing). too_few_players: fewer than 2 seated. no_items: every item is sold in this
+ * room. nobody_can_pay: no seated player has the starting price of any item left.
+ */
+export type AuctionStartError = "not_master" | "running" | "too_few_players" | "no_items" | "nobody_can_pay";
+export type AuctionStartReply = { ok: true } | { ok: false; error: AuctionStartError };
 
 export interface ClientToServerEvents {
   "room:enter": (payload: { code: string }, ack: (reply: EnterReply) => void) => void;
@@ -51,11 +83,16 @@ export interface ClientToServerEvents {
   "room:ban": (payload: { userId: string }, ack: (reply: ModerationReply) => void) => void;
   // Only lets them join again by code; it gives no seat back.
   "room:unban": (payload: { userId: string }, ack: (reply: ModerationReply) => void) => void;
+  // No payload: socket.emitWithAck("auction:start"). On success the whole room, the caller included, gets
+  // auction:state with the running auction. A refusal reaches only the caller.
+  "auction:start": (ack: (reply: AuctionStartReply) => void) => void;
 }
 
 export interface ServerToClientEvents {
   "room:members": (payload: RoomPeople) => void;
   "chat:message": (message: ChatMessage) => void;
+  // To the room on every start and sale. A sale also sends room:members, since money and items changed.
+  "auction:state": (state: AuctionState) => void;
 }
 
 export const MESSAGE_MAX_LENGTH = 500;

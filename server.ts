@@ -2,7 +2,7 @@ import { createServer, type IncomingHttpHeaders } from "node:http";
 import next from "next";
 import { Server } from "socket.io";
 import { setIo, type AppServer } from "./src/server/io";
-import { registerRoomHandlers, seedGrace, startGraceSweep } from "./src/server/presence";
+import { registerRoomHandlers, seedGrace, startAuctionSweep, startGraceSweep } from "./src/server/presence";
 
 const port = Number(process.env.PORT ?? 3000);
 const dev = process.env.NODE_ENV !== "production";
@@ -41,6 +41,8 @@ app.prepare().then(async () => {
   // Before listening: every seat gets a deadline (unless it has one), then the sweep frees the expired ones.
   await seedGrace();
   startGraceSweep(io);
+  // Running auctions live in Redis: the first pass closes any whose countdown ended while the server was down.
+  startAuctionSweep(io);
 
   httpServer.listen(port, () => {
     console.log(`> Ready on http://localhost:${port} (${dev ? "development" : "production"})`);

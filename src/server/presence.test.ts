@@ -6,14 +6,23 @@ import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vite
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { items, roomWallets, sales, users } from "@/db/schema";
-import type { ChatMessage, ClientToServerEvents, EnterReply, Member, RoomPeople, ServerToClientEvents } from "@/lib/events";
+import type {
+  AuctionState,
+  ChatMessage,
+  ClientToServerEvents,
+  EnterReply,
+  Member,
+  RoomPeople,
+  ServerToClientEvents,
+} from "@/lib/events";
 import { redis } from "@/lib/redis";
+import { AUCTION_ENDS_KEY, auctionKey } from "./auction";
 import { sendMessage } from "./chat";
 import { clearGrace, GRACE_KEY, GRACE_MS, startGrace } from "./grace";
 import type { AppServer } from "./io";
 import { muteMember } from "./moderation";
 import { mutesOf, MUTE_MS } from "./mute";
-import { freeSeat, registerRoomHandlers, seedGrace, sweepGrace } from "./presence";
+import { freeSeat, registerRoomHandlers, seedGrace, sweepAuctions, sweepGrace } from "./presence";
 import { createRoom, currentSeat, getOpenRoom, isBanned, joinRoom, leaveRoom } from "./rooms";
 
 // Wrapped so a test can run the sweep or a reconnect inside one of the race windows, deterministically.
@@ -131,6 +140,7 @@ describe("room:enter", () => {
         ],
         bans: [],
         messages: [],
+        auction: { status: "none" },
       },
     });
     expect(await deadline(roomId, master)).toBeNull();
@@ -524,5 +534,71 @@ describe("room:ban and room:unban", () => {
     expect(await hosty.emitWithAck("room:unban", { userId: others[1] })).toEqual({ ok: true });
     expect(await cleared).toMatchObject({ bans: [], members: [{ userId: master }, { userId: others[0] }] });
     expect(await joinRoom(others[1], code)).toMatchObject({ ok: true, code });
+  });
+});
+
+describe("auctions", () => {
+  const nextAuction = (client: Client) => new Promise<AuctionState>((resolve) => client.once("auction:state", resolve));
+
+  /** A room of 2 with both players' tabs in it, and each tab having seen the other arrive. */
+  async function auctionRoom() {
+    const { code, roomId, master, others } = await newRoom(2);
+    const { client: hosty } = await enter(master, code);
+    const { client: ana } = await enterSeenBy(hosty, others[0], code);
+    return { code, roomId, master, ana: others[0], tabs: { hosty, ana } };
+  }
+
+  test("auction:start opens the auction for the whole room, and the snapshot carries it", async () => {
+    const { code, master, tabs } = await auctionRoom();
+    const before = Date.now();
+    const states = [nextAuction(tabs.hosty), nextAuction(tabs.ana)];
+    expect(await tabs.hosty.emitWithAck("auction:start")).toEqual({ ok: true });
+
+    const [forHosty, forAna] = await Promise.all(states);
+    expect(forAna).toEqual(forHosty);
+    if (forHosty.status !== "running") throw new Error("not running");
+    expect(forHosty.offer).toBe(forHosty.item.startingPrice);
+    expect(forHosty.bidder).toEqual(forHosty.marked);
+    // 10 seconds from the start; serverNow is stamped when the state is sent, just after.
+    expect(forHosty.serverNow).toBeGreaterThanOrEqual(before);
+    expect(forHosty.endsAt - forHosty.serverNow).toBeGreaterThan(9_000);
+    expect(forHosty.endsAt - forHosty.serverNow).toBeLessThanOrEqual(10_000);
+
+    // A tab that enters now gets the same auction in its snapshot.
+    const seen = nextMembers(tabs.ana);
+    const { reply } = await enter(master, code);
+    await seen;
+    expect(reply.ok && reply.snapshot.auction).toMatchObject({ status: "running", id: forHosty.id, endsAt: forHosty.endsAt });
+  });
+
+  test("a refused start answers only the caller", async () => {
+    const { tabs } = await auctionRoom();
+    let broadcast = false;
+    tabs.hosty.once("auction:state", () => (broadcast = true));
+    expect(await tabs.ana.emitWithAck("auction:start")).toEqual({ ok: false, error: "not_master" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(broadcast).toBe(false);
+  });
+
+  test("an auction whose end passed while the server was down closes on the first sweep, and the room hears it", async () => {
+    const { roomId, tabs } = await auctionRoom();
+    const opened = nextAuction(tabs.ana);
+    await tabs.hosty.emitWithAck("auction:start");
+    const auction = await opened;
+    if (auction.status !== "running") throw new Error("not running");
+
+    // As if the server had been down past the end: only Redis kept the auction, with its end behind us.
+    const ended = Date.now() - 1_000;
+    await redis.hset(auctionKey(roomId), "endsAt", ended);
+    await redis.zadd(AUCTION_ENDS_KEY, ended, roomId);
+
+    const sold = [nextAuction(tabs.hosty), nextAuction(tabs.ana)];
+    const members = nextMembers(tabs.ana);
+    await sweepAuctions(io);
+    for (const state of await Promise.all(sold)) {
+      expect(state).toEqual({ status: "sold", id: auction.id, item: auction.item, buyer: auction.marked, price: auction.offer });
+    }
+    const buyer = (await members).find((m) => m.userId === auction.marked.userId);
+    expect(buyer).toMatchObject({ money: 500 - auction.offer, items: 1 });
   });
 });
