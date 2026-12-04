@@ -1,0 +1,285 @@
+"use client";
+
+import Image from "next/image";
+import { useEffect, useOptimistic, useState, useTransition } from "react";
+import { primaryButton, primaryButtonBig } from "@/components/button-styles";
+
+import type { AuctionState } from "@/lib/events";
+
+type Running = Extract<AuctionState, { status: "running" }>;
+
+const startReason: Record<string, string> = {
+  not_master: "Only the room master can start an auction.",
+  running: "An auction is already running.",
+  too_few_players: "Needs 2 players.",
+  no_items: "No items left.",
+  nobody_can_pay: "Nobody can pay for an item.",
+  failed: "Couldn't start the auction. Try again.",
+};
+export const startErrorText = (e: string) => startReason[e] ?? startReason.failed;
+
+// Whole seconds left, redrawn about 4 times a second. offset = serverNow - Date.now(), measured when the state arrived,
+// so a page with a wrong clock still shows the server's seconds.
+// Rounded up, so the badge shows 1 until the very end and never 0 while the auction still runs.
+function useSecondsLeft(endsAt: number, offset: number) {
+  const left = () => Math.max(0, Math.ceil((endsAt - (Date.now() + offset)) / 1000));
+  const [seconds, setSeconds] = useState(left);
+  useEffect(() => {
+    const tick = () => setSeconds(left());
+    tick();
+    const id = setInterval(tick, 250);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- left() only reads these two
+  }, [endsAt, offset]);
+  return seconds;
+}
+
+export function AuctionPanel({
+  auction,
+  offset,
+  me,
+  myMoney,
+  isMaster,
+  seated,
+  starting,
+  startError,
+  announcement,
+  onStart,
+  onBid,
+}: {
+  auction: AuctionState;
+  offset: number;
+  me: string;
+  // Our money, for "You can't raise". The server still checks it on every offer.
+  myMoney: number | undefined;
+  isMaster: boolean;
+  // Players seated, away ones included: the start needs 2.
+  seated: number;
+  starting: boolean;
+  startError: string | null;
+  // A polite announcement for screen readers: the opening and the sale, never the countdown.
+  announcement: string;
+  onStart: () => void;
+  // Sends an offer. Resolves to the reason it was refused, or null when accepted.
+  onBid: (amount: number) => Promise<string | null>;
+}) {
+  const needsPlayers = seated < 2;
+  return (
+    <section className="flex flex-col gap-4 rounded-card bg-surface p-5 shadow-card sm:p-6" aria-labelledby="auction-heading">
+      <h2 id="auction-heading" className="font-display text-lg font-semibold">
+        Auction
+      </h2>
+      {/* Always mounted, so screen readers announce the text when it appears. */}
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
+      {auction.status === "running" ? (
+        <RunningAuction auction={auction} offset={offset} me={me} myMoney={myMoney} onBid={onBid} />
+      ) : (
+        <>
+          {auction.status === "sold" ? (
+            <p className="rounded-panel bg-page p-4 font-semibold">
+              Sold: {auction.item.name} to {auction.buyer.name} for ${auction.price}
+            </p>
+          ) : (
+            <p className="text-ink-soft">No auction yet.{isMaster ? " Start one when everyone is here." : " The room master starts it."}</p>
+          )}
+          {isMaster && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <button
+                type="button"
+                onClick={onStart}
+                disabled={needsPlayers || starting}
+                aria-describedby="auction-start-hint"
+                className={`${primaryButtonBig} w-full sm:w-auto`}
+              >
+                {starting ? "Starting…" : "Start auction"}
+              </button>
+              {/* Both messages sit in one status region so the server's refusal is announced. */}
+              <p id="auction-start-hint" role="status" className="text-sm font-semibold text-ink-soft">
+                {needsPlayers ? "Needs 2 players" : null}
+                {!needsPlayers && startError ? <span className="text-danger">{startError}</span> : null}
+              </p>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function RunningAuction({
+  auction,
+  offset,
+  me,
+  myMoney,
+  onBid,
+}: {
+  auction: Running;
+  offset: number;
+  me: string;
+  myMoney: number | undefined;
+  onBid: (amount: number) => Promise<string | null>;
+}) {
+  const seconds = useSecondsLeft(auction.endsAt, offset);
+  const { item } = auction;
+  // Our offer shows at once, as pending. The action resolves with the server's ack and the optimistic value then
+  // gives way to the real state, which already arrived as auction:state if the offer was accepted.
+  const [sending, startSending] = useTransition();
+  const [held, addPending] = useOptimistic(
+    { offer: auction.offer, bidderId: auction.bidder?.userId ?? null, bidderName: auction.bidder?.name ?? null },
+    (_current, amount: number) => ({ offer: amount, bidderId: me, bidderName: "you" }),
+  );
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const bid = (amount: number) => {
+    setRefusal(null);
+    startSending(async () => {
+      addPending(amount);
+      setRefusal(await onBid(amount));
+    });
+  };
+  // The smallest offer: one more than the current one, or the starting price while nobody has offered.
+  const smallest = held.offer === null ? item.startingPrice : held.offer + 1;
+  const urgent = seconds <= 3;
+  return (
+    <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+      {/* The art is decorative: the name next to it is the content. 360x504 files, shown at half size. */}
+      <div className="mx-auto shrink-0 -rotate-[4deg] rounded-panel bg-lemon p-2 motion-reduce:rotate-0 sm:mx-0">
+        {/* unoptimized: the files are already 2x WebP (~28 KB), and the first-view optimizer delay left the tile empty. */}
+        <Image src={`/items/${item.id}.webp`} alt="" width={180} height={252} unoptimized className="h-auto w-36 sm:w-[180px]" />
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-3">
+        <div>
+          <h3 className="break-words font-display text-2xl font-bold">{item.name}</h3>
+          <p className="text-sm font-medium text-ink-soft">
+            {item.family} · starts at ${item.startingPrice}
+          </p>
+        </div>
+        {/* Stays for the whole auction, so everyone knows who buys if bidding stops. */}
+        <p className="w-fit max-w-full break-words rounded-full bg-sky px-3 py-1 text-sm font-semibold">
+          {auction.marked.name} is marked: if nobody offers, {auction.marked.name} buys at ${item.startingPrice}
+        </p>
+        <div className="rounded-panel bg-page p-4">
+          <p className="text-sm font-medium text-ink-soft">Current offer</p>
+          {held.offer === null ? (
+            <p className="font-display text-2xl font-bold leading-tight text-ink">No offers yet</p>
+          ) : (
+            <>
+              <p className="font-display text-5xl font-bold leading-none text-brand-strong">${held.offer}</p>
+              <p className="mt-1 break-words text-sm font-semibold">
+                by {held.bidderName}
+                {sending && " · sending…"}
+              </p>
+            </>
+          )}
+        </div>
+        {/* Coral is the countdown's color. The last seconds say so in words too. role=timer isn't announced on each tick. */}
+        <div className="flex items-center gap-3">
+          <div
+            role="timer"
+            aria-label={`${seconds} ${seconds === 1 ? "second" : "seconds"} left`}
+            className={`flex size-24 shrink-0 flex-col items-center justify-center rounded-full border-b-[6px] border-coral-ledge bg-coral text-ink ${urgent ? "ring-4 ring-ink motion-safe:animate-pulse" : ""}`}
+          >
+            <span aria-hidden="true" className="font-display text-4xl font-bold leading-none">
+              {seconds}
+            </span>
+            <span aria-hidden="true" className="text-xs font-bold">
+              {seconds === 1 ? "second" : "seconds"}
+            </span>
+          </div>
+          {urgent && <p className="font-display text-lg font-bold text-ink">Hurry, almost over!</p>}
+        </div>
+        {/* Always mounted, so a refusal is announced when it appears. */}
+        <BidBox
+          smallest={smallest}
+          highest={held.bidderId === me}
+          sending={sending}
+          myMoney={myMoney}
+          refusal={refusal}
+          onBid={bid}
+        />
+      </div>
+    </div>
+  );
+}
+
+// Bid $X, an amount field with its own Bid button, or the reason neither is offered.
+function BidBox({
+  smallest,
+  highest,
+  sending,
+  myMoney,
+  refusal,
+  onBid,
+}: {
+  smallest: number;
+  highest: boolean;
+  sending: boolean;
+  myMoney: number | undefined;
+  refusal: string | null;
+  onBid: (amount: number) => void;
+}) {
+  const [amount, setAmount] = useState("");
+  const [fieldError, setFieldError] = useState<string | null>(null);
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault(); // Enter in the field lands here too
+    const n = Number(amount.trim());
+    if (!/^\d+$/.test(amount.trim()) || !Number.isSafeInteger(n) || n < 1) {
+      return setFieldError("Write a whole number of dollars, like 150.");
+    }
+    setFieldError(null);
+    setAmount("");
+    onBid(n);
+  };
+  return (
+    <div className="flex flex-col gap-3">
+      {highest ? (
+        <p className="rounded-chip bg-mint p-3 font-semibold text-ink">You have the highest offer</p>
+      ) : myMoney !== undefined && myMoney < smallest ? (
+        <p className="rounded-chip bg-lemon p-3 font-semibold text-ink">You can&apos;t raise: you have ${myMoney}</p>
+      ) : (
+        <>
+          <button type="button" onClick={() => onBid(smallest)} disabled={sending} className={`${primaryButtonBig} w-full`}>
+            Bid ${smallest}
+          </button>
+          <form onSubmit={submit} noValidate className="flex flex-col gap-1">
+            <label htmlFor="bid-amount" className="text-sm font-semibold">
+              Or offer another amount
+            </label>
+            <div className="flex gap-2">
+              <div className="relative min-w-0 flex-1">
+                <span aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-display font-bold text-ink-soft">
+                  $
+                </span>
+                <input
+                  id="bid-amount"
+                  value={amount}
+                  onChange={(e) => {
+                    setAmount(e.target.value);
+                    setFieldError(null);
+                  }}
+                  inputMode="numeric"
+                  autoComplete="off"
+                  aria-invalid={!!fieldError}
+                  aria-describedby={fieldError ? "bid-field-error" : undefined}
+                  className="min-h-11 w-full min-w-0 rounded-chip border-2 border-line-strong bg-surface pl-7 pr-3 font-display text-lg font-bold text-ink"
+                />
+              </div>
+              <button type="submit" disabled={sending || !amount.trim()} className={primaryButton}>
+                Bid
+              </button>
+            </div>
+            {fieldError && (
+              <p id="bid-field-error" className="text-sm font-semibold text-danger">
+                {fieldError}
+              </p>
+            )}
+          </form>
+        </>
+      )}
+      <p role="status" className="text-sm font-semibold text-danger">
+        {refusal}
+      </p>
+    </div>
+  );
+}

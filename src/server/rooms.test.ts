@@ -1,7 +1,7 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { describe, expect, test, vi } from "vitest";
 import { db } from "@/db";
-import { roomMembers, rooms, users } from "@/db/schema";
+import { items, roomMembers, rooms, roomWallets, sales, users } from "@/db/schema";
 import { redis } from "@/lib/redis";
 import { generateRoomCode } from "./room-code";
 import { createRoom, currentSeat, getOpenRoom, joinRoom, leaveRoom } from "./rooms";
@@ -25,7 +25,7 @@ async function newRoom(seated = 1) {
   const created = await createRoom(master);
   if (!created.ok) throw new Error("setup: createRoom failed");
   for (const id of others) expect(await joinRoom(id, created.code)).toMatchObject({ ok: true, code: created.code });
-  return { code: created.code, master, others };
+  return { code: created.code, roomId: created.roomId, master, others };
 }
 
 async function openSeats(code: string) {
@@ -81,8 +81,8 @@ describe("joinRoom", () => {
 
     expect(await joinRoom(player, messy)).toMatchObject({ ok: true, code });
     expect((await getOpenRoom(code))!.members).toEqual([
-      { userId: master, name: "player 1", isMaster: true },
-      { userId: player, name: "player 1", isMaster: false },
+      { userId: master, name: "player 1", isMaster: true, money: 500, items: 0 },
+      { userId: player, name: "player 1", isMaster: false, money: 500, items: 0 },
     ]);
   });
 
@@ -197,6 +197,72 @@ describe("leaveRoom", () => {
       if (joined.ok) expect(room?.members.map((m) => m.userId)).toEqual([player]);
       else expect([joined, room]).toEqual([{ ok: false, error: "not_found" }, null]);
     }
+  });
+});
+
+describe("wallets", () => {
+  const setMoney = (roomId: string, userId: string, money: number) =>
+    db.update(roomWallets).set({ money }).where(and(eq(roomWallets.roomId, roomId), eq(roomWallets.userId, userId)));
+  const wallets = (userId: string) =>
+    db.select({ roomId: roomWallets.roomId, money: roomWallets.money }).from(roomWallets).where(eq(roomWallets.userId, userId));
+  const moneyAndItems = async (code: string) => (await getOpenRoom(code))!.members.map((m) => [m.userId, m.money, m.items]);
+
+  test("the creator and a joiner start with $500 and no items", async () => {
+    const { code, master, others } = await newRoom(2);
+    expect(await moneyAndItems(code)).toEqual([
+      [master, 500, 0],
+      [others[0], 500, 0],
+    ]);
+  });
+
+  test("a player who leaves and comes back keeps their wallet", async () => {
+    const { code, roomId, master, others } = await newRoom(2);
+    await setMoney(roomId, others[0], 123);
+
+    await leaveRoom(others[0]);
+    expect(await joinRoom(others[0], code)).toMatchObject({ ok: true });
+    expect(await moneyAndItems(code)).toEqual([
+      [master, 500, 0],
+      [others[0], 123, 0],
+    ]);
+    expect(await wallets(others[0])).toHaveLength(1); // the rejoin didn't add a second row
+  });
+
+  test("each room has its own wallet", async () => {
+    const first = await newRoom(2);
+    const player = first.others[0];
+    await setMoney(first.roomId, player, 123);
+    await leaveRoom(player);
+
+    const second = await newRoom();
+    await joinRoom(player, second.code);
+    expect(await moneyAndItems(second.code)).toEqual([
+      [second.master, 500, 0],
+      [player, 500, 0],
+    ]);
+    expect(await wallets(player)).toEqual(
+      expect.arrayContaining([
+        { roomId: first.roomId, money: 123 },
+        { roomId: second.roomId, money: 500 },
+      ]),
+    );
+  });
+
+  test("items counts the player's purchases in this room only", async () => {
+    const { code, roomId, master, others } = await newRoom(2);
+    const other = await newRoom();
+    // Items come from the seed migration (0005).
+    const [first, second] = await db.select({ id: items.id }).from(items).orderBy(items.id).limit(2);
+    await db.insert(sales).values([
+      { id: crypto.randomUUID(), roomId, itemId: first.id, buyerId: others[0], markedId: master, price: 40 },
+      { id: crypto.randomUUID(), roomId, itemId: second.id, buyerId: others[0], markedId: master, price: 40 },
+      // Same buyer in another room: not counted here.
+      { id: crypto.randomUUID(), roomId: other.roomId, itemId: first.id, buyerId: others[0], markedId: master, price: 40 },
+    ]);
+    expect(await moneyAndItems(code)).toEqual([
+      [master, 500, 0],
+      [others[0], 500, 2],
+    ]);
   });
 });
 
