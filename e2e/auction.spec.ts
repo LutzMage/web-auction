@@ -40,15 +40,15 @@ test("AC-01, AC-02 and AC-06: the room master starts an auction, and the marked 
   await start.focus();
   await host.keyboard.press("Enter");
 
-  // Every page shows the item, who opened, the offer and the countdown.
+  // Every page shows the item, who is marked, "No offers yet" and the countdown.
   for (const page of [host, guest]) {
-    await expect(page.getByText(/opened at \$\d+/)).toBeVisible();
-    await expect(page.getByText("Current offer")).toBeVisible();
+    await expect(page.getByText(/is marked: if nobody offers, \w+ buys at \$\d+/)).toBeVisible();
+    await expect(page.getByText("No offers yet")).toBeVisible();
     await expect(page.getByRole("timer")).toBeVisible();
     await expect(page.getByRole("button", { name: "Start auction" })).toHaveCount(0);
   }
-  const opened = (await host.getByText(/opened at \$\d+/).innerText()).match(/^(\w+) opened at \$(\d+)$/)!;
-  const [, marked, price] = opened;
+  const line = await host.getByText(/is marked: if nobody offers/).innerText();
+  const [, marked, price] = line.match(/^(\w+) is marked: if nobody offers, \w+ buys at \$(\d+)$/)!;
   const other = marked === "Hosty" ? "Guesty" : "Hosty";
 
   // The countdown is 10 seconds; the sale then shows on every page.

@@ -48,16 +48,16 @@ function runningState(a: Record<string, string>, now: number): AuctionState {
     id: a.id,
     item: { id: a.itemId, name: a.itemName, family: a.itemFamily, startingPrice: Number(a.startingPrice) },
     marked: { userId: a.markedId, name: a.markedName },
-    offer: Number(a.offer),
-    bidder: { userId: a.bidderId, name: a.bidderName },
+    offer: a.offer ? Number(a.offer) : null,
+    bidder: a.bidderId ? { userId: a.bidderId, name: a.bidderName } : null,
     endsAt: Number(a.endsAt),
     serverNow: now,
   };
 }
 
 /**
- * Starts an auction in the caller's room: picks the item and the mark, and the marked player opens at the
- * item's starting price with AUCTION_MS on the clock from `now`.
+ * Starts an auction in the caller's room: picks the item and the mark, with no offer yet and AUCTION_MS on
+ * the clock from `now`. The marked player can pay the starting price, since they buy at it if nobody offers.
  */
 export function startAuction(callerId: string, now = Date.now()): Promise<StartResult> {
   return db.transaction(async (tx): Promise<StartResult> => {
@@ -117,12 +117,9 @@ export function startAuction(callerId: string, now = Date.now()): Promise<StartR
       itemName: item.name,
       itemFamily: item.family,
       startingPrice: item.startingPrice,
+      // offer, bidderId and bidderName stay absent until the first offer.
       markedId: marked.userId,
       markedName: marked.name,
-      // The rules force the opening: the marked player's offer at the starting price.
-      offer: item.startingPrice,
-      bidderId: marked.userId,
-      bidderName: marked.name,
       endsAt: now + AUCTION_MS,
     };
     // Still under the lock, so a leave that closes the room comes after and drops this auction.
@@ -140,7 +137,9 @@ export async function closeAuction(roomId: string, now = Date.now()): Promise<bo
   if (!claimed) return false;
   const a: Record<string, string> = {};
   for (let i = 0; i < claimed.length; i += 2) a[claimed[i]] = claimed[i + 1];
-  const price = Number(a.offer);
+  // With no offer, the forced bid: the marked player buys at the starting price, even if they've left since.
+  const buyerId = a.bidderId ?? a.markedId;
+  const price = Number(a.offer ?? a.startingPrice);
 
   const sold = await db.transaction(async (tx) => {
     // The room's row lock orders the sale against a leave that closes the room: a closed room sells nothing.
@@ -149,7 +148,7 @@ export async function closeAuction(roomId: string, now = Date.now()): Promise<bo
     // The auction's id is the key, so a repeat (a crash after the commit, two sweeps) inserts nothing.
     const [sale] = await tx
       .insert(sales)
-      .values({ id: a.id, roomId, itemId: a.itemId, buyerId: a.bidderId, markedId: a.markedId, price })
+      .values({ id: a.id, roomId, itemId: a.itemId, buyerId, markedId: a.markedId, price })
       .onConflictDoNothing()
       .returning({ id: sales.id });
     // In SQL, not read-then-write: the CHECK on money rejects an overdraft and rolls the sale back.
@@ -157,7 +156,7 @@ export async function closeAuction(roomId: string, now = Date.now()): Promise<bo
       await tx
         .update(roomWallets)
         .set({ money: sql`${roomWallets.money} - ${price}` })
-        .where(and(eq(roomWallets.roomId, roomId), eq(roomWallets.userId, a.bidderId)));
+        .where(and(eq(roomWallets.roomId, roomId), eq(roomWallets.userId, buyerId)));
     }
     return true;
   });

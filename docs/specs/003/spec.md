@@ -4,9 +4,11 @@
 | --- | --- | --- | --- | --- |
 | Camilo C. Pacheco | 003 | In progress | `feature/one-auction` | 2026-12-04 |
 
+Changed by [clarification 01](clarification_01.md): an auction starts with no offer, and the marked player's forced bid only applies when the countdown runs out with nobody offering.
+
 ## Summary
 
-The room master starts an auction. The server picks an item and marks a player, who opens it at the item's starting price. The others raise with the bid box, and every accepted offer restarts a 10-second countdown that the server owns. When it ends, the highest offer wins: the money moves and the item changes hands exactly once. This is [milestone 3 of the roadmap](../../roadmap.md#3-one-auction). Its lessons are a clock the server owns, late offers, race conditions, live state in Redis, and `useOptimistic`.
+The room master starts an auction. The server picks an item and marks a player. Everyone can offer the starting price and then raise with the bid box, and every accepted offer restarts a 10-second countdown that the server owns. When it ends, the highest offer wins. With no offer, the marked player buys at the starting price. Either way the money moves and the item changes hands exactly once. This is [milestone 3 of the roadmap](../../roadmap.md#3-one-auction). Its lessons are a clock the server owns, late offers, race conditions, live state in Redis, and `useOptimistic`.
 
 ## Rules
 
@@ -23,7 +25,7 @@ These follow [the intent's rules](../../intent.MD#rules) and its suggested defau
   - **A player who can't pay** the item's starting price, for example one with no money left, is skipped, as the intent says. The mark goes on to the next player.
   - If the last marked player has left the room, the mark goes to the next player seated after their place.
   - Online or away doesn't matter: an away player still holds a seat.
-- The marked player **opens the auction automatically**: their offer at the starting price becomes the current offer at once. They don't press anything, because the rules force the opening.
+- **The auction starts with no offer.** The marked player is the one who buys at the starting price if the countdown runs out with nobody offering: the forced bid. That's why only a player who can pay is marked.
 - If every item has been sold in this room, or no seated player can pay any remaining item, the auction can't start, and the room master sees why.
 
 ### Offers
@@ -37,9 +39,10 @@ An offer counts only if all of these hold. The server checks them in this order 
 | An auction is running in that room | `no_auction` |
 | It arrived before the countdown ended, by the server's clock | `ended` |
 | The bidder doesn't already hold the highest offer | `highest` |
-| The amount is at least $1 more than the current offer | `too_low`, with the current offer |
+| Before the first offer, the amount is at least the starting price. After it, the amount is at least $1 more than the current offer | `too_low`, with the current offer, or the starting price while there is none |
 | The bidder has that much money | `too_much`, with their money |
 
+- **Anyone seated can make the first offer**, the marked player included, at the starting price or more. `highest` can't happen before it, because nobody holds an offer.
 - Every accepted offer becomes the current offer and **restarts the countdown at 10 seconds**.
 - The marked player can raise again once someone else has outbid them.
 - **Offers are binding.** An offer stands if the bidder leaves, loses their seat when their grace runs out, or is banned. If it's still the highest when the countdown ends, they buy the item.
@@ -49,9 +52,9 @@ An offer counts only if all of these hold. The server checks them in this order 
 
 ### The countdown and the sale
 
-- The countdown is **10 seconds** from the opening offer, and again from every accepted offer.
-- When it reaches zero, the **highest offer wins**. In one database transaction, the buyer pays the price and the sale is recorded. The sale carries the auction's id, so closing the same auction twice records nothing the second time. That covers a timer and a restart both trying to close it.
-- Every auction ends in a sale, because the marked player's opening is an offer. At worst the marked player buys the item at its starting price.
+- The countdown is **10 seconds** from the start, and again from every accepted offer.
+- When it reaches zero, the **highest offer wins**. **With no offer, the marked player buys at the starting price**: the forced bid. It's binding like any offer, so it applies even if the marked player has left, lost their seat or been banned. In one database transaction, the buyer pays the price and the sale is recorded. The sale carries the auction's id, so closing the same auction twice records nothing the second time. That covers a timer and a restart both trying to close it.
+- Every auction ends in exactly one sale.
 - An item sells **once per room**. It doesn't come up again in that room.
 - **A restart during an auction** (in development, saving server code) doesn't lose it. The auction lives in Redis. When the server starts, it picks up running auctions. One whose countdown ended while the server was down closes at once with the highest offer it had.
 - If the room closes while an auction runs (its last seat frees), the auction ends without a sale.
@@ -59,11 +62,12 @@ An offer counts only if all of these hold. The server checks them in this order 
 ```mermaid
 flowchart TD
   A[Room master presses Start auction] --> B[Server picks an item and marks a player]
-  B --> C[Marked player's offer at the starting price]
-  C --> D[Countdown: 10 seconds]
-  D -->|An offer beats the current one| E[It becomes the current offer]
+  B --> D[Countdown: 10 seconds, no offer yet]
+  D -->|The first offer, at the starting price or more, or a raise of $1 or more| E[It becomes the current offer]
   E --> D
-  D -->|Reaches zero| F[Highest offer wins: money moves, the item changes hands]
+  D -->|Reaches zero with an offer| F[Highest offer wins: money moves, the item changes hands]
+  D -->|Reaches zero with no offer| H[The marked player buys at the starting price]
+  H --> G
   F --> G[Everyone sees Sold to Ana for $150]
 ```
 
@@ -112,7 +116,7 @@ New and changed events (in `src/lib/events.ts`):
 | --- | --- | --- | --- |
 | `auction:start` | client → server | none | `ok`, or an error: `not_master`, `running`, `too_few_players`, `no_items`, `nobody_can_pay` |
 | `auction:bid` | client → server | `{ amount }` | `ok`, or an error from [the offers table](#offers) |
-| `auction:state` | server → room | The running auction (id, item name and starting price, marked player, current offer and bidder, when the countdown ends, the server's time), or the last sale in the room | |
+| `auction:state` | server → room | The running auction (id, item name and starting price, marked player, current offer and bidder, both `null` before the first offer, when the countdown ends, the server's time), or the last sale in the room | |
 | `room:members` | server → room | Each member gains `money` and `items` (how many they've bought) | |
 | `room:enter` | client → server | unchanged | The snapshot gains `auction`, the same shape as `auction:state` |
 
@@ -130,16 +134,16 @@ A panel on the room page, above the chat, for every seated player:
   - If the server refuses a start, the reason shows next to the button: "No items left" or "Nobody can pay for an item". The page can't know these in advance.
 - **Auction running:**
   - the item's card picture, with its name, family and starting price as text;
-  - "Ana opened at $100" for the marked player;
-  - the current offer and who made it;
+  - "Ana is marked: if nobody offers, Ana buys at $100", for as long as the auction runs;
+  - the current offer and who made it, or "No offers yet";
   - the countdown in seconds. The last 3 seconds look urgent, with text as well as color.
 - **The bid box:**
-  - a **Bid $151** button for the smallest raise;
+  - a **Bid $151** button for the smallest raise. Before the first offer it shows the starting price, **Bid $100**, for every player, the marked one included;
   - an amount field with its own **Bid** button for any amount;
   - while you hold the highest offer, they're replaced by "You have the highest offer";
   - when you can't afford the smallest raise, they're replaced by "You can't raise: you have $120".
 - **Your offer** shows at once as pending. If the server refuses it, it disappears and the reason shows under the bid box, for example "Bruno offered more: the offer is now $160", or "Too late: the auction has ended".
-- **Screen readers** hear accepted offers and the sale in a polite live region: "Bruno offers $160", "Sold to Bruno for $160". The countdown isn't announced every second.
+- **Screen readers** hear the start, accepted offers and the sale in a polite live region: "Tiger Queen is up at $100. Ana is marked", "Bruno offers $160", "Sold to Bruno for $160". The countdown isn't announced every second.
 
 ### `/bid` in the chat
 
@@ -172,11 +176,12 @@ Use three players, each in their own browser or private window: Hosty (the room 
 - **AC-01:** Only Hosty sees **Start auction**. While Hosty is alone in the room, it's disabled and says "Needs 2 players".
 - **AC-02:** With Ana and Bruno seated, Hosty starts an auction. Within a second all three see:
   - the item's card picture, name, family and starting price;
-  - the marked player, whose offer at the starting price is the current offer;
+  - who is marked, and "No offers yet";
   - a countdown from 10.
 - **AC-03:** A player who isn't the highest bidder presses **Bid $X**. Their offer shows on their page at once, then for everyone, and the countdown goes back to 10.
 - **AC-04:** Bruno types `/bid` with an amount above the current offer in the chat box. It's accepted as an offer, and no chat message appears for anyone. `/bid hello` shows how to write it and sends nothing.
 - **AC-05:** These are refused with their reason, and nothing changes for anyone:
+  - before the first offer, an amount below the starting price;
   - an amount not above the current offer;
   - an amount above your money;
   - a raise while you hold the highest offer.
@@ -189,7 +194,7 @@ Use three players, each in their own browser or private window: Hosty (the room 
     s.emit("auction:bid", { amount: 1 }, console.log); // { ok: false, error: "too_low", ... }
   });
   ```
-- **AC-06:** When the countdown reaches zero, everyone sees "Sold to … for $…". On every page, the buyer's money drops by the price and their item count goes up by one.
+- **AC-06:** When the countdown reaches zero, everyone sees "Sold to … for $…". With no offer, the buyer is the marked player at the starting price. With offers, it's the highest bidder. On every page, the buyer's money drops by the price and their item count goes up by one.
 - **AC-07:** Ana and Bruno bid against each other in the last second of the countdown, several times. Each auction ends in exactly one sale. Across all players, the money in the room is down by exactly the sum of the sale prices.
 - **AC-08:** Hosty mutes Ana. Ana can still bid with the bid box.
 - **AC-09:**
@@ -201,6 +206,7 @@ Use three players, each in their own browser or private window: Hosty (the room 
 - **AC-12:** An item sold in the room doesn't come up again. When every item has been sold, pressing **Start auction** shows "No items left".
 - **AC-13:** Start auction, the bid buttons and the amount field work with the keyboard alone, with visible focus. At 360px wide nothing scrolls sideways, and the bid box and chat box are both reachable.
 - **AC-14:** Hosty, Ana and Bruno are seated in that order. Hosty runs four auctions in a row. The first marks anyone. After that, the mark moves in seat order and wraps around: if the first was Ana, the next ones mark Bruno, Hosty and Ana. A player who can't pay the next item's starting price is skipped, and the mark goes to the player after them.
+- **AC-15:** Right after the start, a player who isn't marked presses **Bid $X**, the starting price. It becomes the current offer, and the countdown restarts at 10. If nobody raises, that player buys the item at the starting price, and the marked player pays nothing.
 
 ## Out of scope
 

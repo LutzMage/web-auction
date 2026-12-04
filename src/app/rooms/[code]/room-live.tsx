@@ -173,7 +173,7 @@ export function RoomLive({
     const onAuction = (state: AuctionState) => {
       setAuction(hold(state));
       setStartError(null);
-      if (state.status === "running") setAnnouncement(`${state.marked.name} opened ${state.item.name} at $${state.offer}`);
+      if (state.status === "running") setAnnouncement(`${state.item.name} is up at $${state.item.startingPrice}. ${state.marked.name} is marked`);
       if (state.status === "sold") setAnnouncement(`Sold to ${state.buyer.name} for $${state.price}`);
     };
     const onMessage = (m: ChatMessage) => setMessages((list) => merge(list, m));

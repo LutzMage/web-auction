@@ -26,8 +26,8 @@ export type AuctionItem = { id: string; name: string; family: string; startingPr
 export type AuctionPlayer = { userId: string; name: string };
 /**
  * The room's auction, in auction:state and the snapshot.
- * - running: the marked player opened at item.startingPrice; `offer` is the current offer, held by `bidder`.
- *   `endsAt` and `serverNow` are ms since the epoch on the server's clock: keep offset = serverNow - Date.now()
+ * - running: `offer` is the current offer, held by `bidder`; both null until the first offer. If the countdown
+ *   ends with no offer, `marked` buys at item.startingPrice (the forced bid). `endsAt` and `serverNow` are ms since the epoch on the server's clock: keep offset = serverNow - Date.now()
  *   when it arrives, and show endsAt - (Date.now() + offset). endsAt can already be past while the sale closes.
  * - sold: no auction runs; the room's last sale. `id` is that auction's id.
  * - none: no auction has run in this room yet.
@@ -38,8 +38,8 @@ export type AuctionState =
       id: string;
       item: AuctionItem;
       marked: AuctionPlayer;
-      offer: number;
-      bidder: AuctionPlayer;
+      offer: number | null;
+      bidder: AuctionPlayer | null;
       endsAt: number;
       serverNow: number;
     }

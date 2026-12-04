@@ -8,7 +8,7 @@
 
 Spec 003 sells one item by the rules, with the bid box:
 - the room master starts an auction;
-- the server picks an item and marks a player, who opens at the starting price;
+- the server picks an item and marks a player, who buys at the starting price if nobody offers ([clarification 01](clarification_01.md));
 - the others raise, and each accepted offer restarts a 10-second countdown the server owns;
 - the highest offer wins, and the money moves exactly once.
 
@@ -94,6 +94,25 @@ The room master starts an auction. The marked player opens it, the countdown run
   - End-to-end test: the room master starts an auction, all pages show it, the countdown ends, and the marked player's money and items change on every page.
 
 **Done when:** AC-01, AC-02, AC-06 (with the marked player as buyer), AC-12 and AC-14 pass by hand.
+
+## Phase 2.1: No opening offer
+
+From [clarification 01](clarification_01.md): the auction starts with no offer, and the marked player's forced bid only applies when the countdown runs out with nobody offering.
+
+- **Lead:** the spec's rules, contract, UI and ACs.
+- **Backend developer** (tests first):
+  - `offer` and `bidder` become `null` in `auction:state` until the first offer.
+  - The start writes no offer.
+  - The close falls back to the marked player at the starting price when there's no bidder.
+  - The marking order is unchanged: it still follows the last sale's `marked_id`.
+- **Frontend developer:**
+  - The panel shows "Ana is marked: if nobody offers, Ana buys at $100" and "No offers yet".
+  - The start is announced.
+  - The auction e2e is updated.
+
+**Done when:** AC-02 and AC-06 (with no offer) pass by hand.
+
+Phase 3 then adds the first offer at the starting price (`too_low` below it, **Bid $X** showing it) and AC-15.
 
 ## Phase 3: Offers
 

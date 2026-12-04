@@ -108,7 +108,8 @@ function RunningAuction({ auction, offset }: { auction: Running; offset: number 
     <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
       {/* The art is decorative: the name next to it is the content. 360x504 files, shown at half size. */}
       <div className="mx-auto shrink-0 -rotate-[4deg] rounded-panel bg-lemon p-2 motion-reduce:rotate-0 sm:mx-0">
-        <Image src={`/items/${item.id}.webp`} alt="" width={180} height={252} className="h-auto w-36 sm:w-[180px]" />
+        {/* unoptimized: the files are already 2x WebP (~28 KB), and the first-view optimizer delay left the tile empty. */}
+        <Image src={`/items/${item.id}.webp`} alt="" width={180} height={252} unoptimized className="h-auto w-36 sm:w-[180px]" />
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-3">
         <div>
@@ -117,13 +118,20 @@ function RunningAuction({ auction, offset }: { auction: Running; offset: number 
             {item.family} · starts at ${item.startingPrice}
           </p>
         </div>
-        <p className="w-fit rounded-full bg-sky px-3 py-1 text-sm font-semibold">
-          {auction.marked.name} opened at ${item.startingPrice}
+        {/* Stays for the whole auction, so everyone knows who buys if bidding stops. */}
+        <p className="w-fit max-w-full break-words rounded-full bg-sky px-3 py-1 text-sm font-semibold">
+          {auction.marked.name} is marked: if nobody offers, {auction.marked.name} buys at ${item.startingPrice}
         </p>
         <div className="rounded-panel bg-page p-4">
           <p className="text-sm font-medium text-ink-soft">Current offer</p>
-          <p className="font-display text-5xl font-bold leading-none text-brand-strong">${auction.offer}</p>
-          <p className="mt-1 break-words text-sm font-semibold">by {auction.bidder.name}</p>
+          {auction.offer === null || auction.bidder === null ? (
+            <p className="font-display text-2xl font-bold leading-tight text-ink">No offers yet</p>
+          ) : (
+            <>
+              <p className="font-display text-5xl font-bold leading-none text-brand-strong">${auction.offer}</p>
+              <p className="mt-1 break-words text-sm font-semibold">by {auction.bidder.name}</p>
+            </>
+          )}
         </div>
         {/* Coral is the countdown's color. The last seconds say so in words too. role=timer isn't announced on each tick. */}
         <div className="flex items-center gap-3">

@@ -557,8 +557,8 @@ describe("auctions", () => {
     const [forHosty, forAna] = await Promise.all(states);
     expect(forAna).toEqual(forHosty);
     if (forHosty.status !== "running") throw new Error("not running");
-    expect(forHosty.offer).toBe(forHosty.item.startingPrice);
-    expect(forHosty.bidder).toEqual(forHosty.marked);
+    // No offer until someone makes one: the marked player's forced bid applies only at the end.
+    expect(forHosty).toMatchObject({ offer: null, bidder: null });
     // 10 seconds from the start; serverNow is stamped when the state is sent, just after.
     expect(forHosty.serverNow).toBeGreaterThanOrEqual(before);
     expect(forHosty.endsAt - forHosty.serverNow).toBeGreaterThan(9_000);
@@ -568,7 +568,13 @@ describe("auctions", () => {
     const seen = nextMembers(tabs.ana);
     const { reply } = await enter(master, code);
     await seen;
-    expect(reply.ok && reply.snapshot.auction).toMatchObject({ status: "running", id: forHosty.id, endsAt: forHosty.endsAt });
+    expect(reply.ok && reply.snapshot.auction).toMatchObject({
+      status: "running",
+      id: forHosty.id,
+      offer: null,
+      bidder: null,
+      endsAt: forHosty.endsAt,
+    });
   });
 
   test("a refused start answers only the caller", async () => {
@@ -596,9 +602,10 @@ describe("auctions", () => {
     const members = nextMembers(tabs.ana);
     await sweepAuctions(io);
     for (const state of await Promise.all(sold)) {
-      expect(state).toEqual({ status: "sold", id: auction.id, item: auction.item, buyer: auction.marked, price: auction.offer });
+      // No offer was made: the marked player's forced bid buys at the starting price.
+      expect(state).toEqual({ status: "sold", id: auction.id, item: auction.item, buyer: auction.marked, price: auction.item.startingPrice });
     }
     const buyer = (await members).find((m) => m.userId === auction.marked.userId);
-    expect(buyer).toMatchObject({ money: 500 - auction.offer, items: 1 });
+    expect(buyer).toMatchObject({ money: 500 - auction.item.startingPrice, items: 1 });
   });
 });

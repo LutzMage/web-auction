@@ -58,7 +58,7 @@ async function runAuction(callerId: string, roomId: string, now: number) {
 const after = (players: string[], userId: string) => players[(players.indexOf(userId) + 1) % players.length];
 
 describe("startAuction", () => {
-  test("the marked player opens at the item's starting price, with 10 seconds on the clock", async () => {
+  test("a new auction has an item, a marked player, no offer yet, and 10 seconds on the clock", async () => {
     const { roomId, master, players } = await newRoom(2);
     const now = Date.now();
     expect(await startAuction(master, now)).toEqual({ ok: true, roomId });
@@ -70,8 +70,8 @@ describe("startAuction", () => {
       id: expect.any(String),
       item: { id: item.id, name: item.name, family: item.family, startingPrice: item.startingPrice },
       marked: { userId: expect.any(String), name: expect.stringMatching(/^player [12]$/) },
-      offer: item.startingPrice,
-      bidder: state.marked,
+      offer: null,
+      bidder: null,
       endsAt: now + AUCTION_MS,
       serverNow: now,
     });
@@ -178,6 +178,15 @@ describe("the mark", () => {
     expect(await runAuction(master, roomId, now + AUCTION_MS)).toBe(after(players, broke));
   });
 
+  test("follows the last sale's marked player, not its buyer", async () => {
+    const { roomId, master, players } = await newRoom(3);
+    const [item] = await allItems();
+    // As if the third seat outbid the marked first seat: after the buyer would wrap to the first seat.
+    await db.insert(sales).values({ id: randomUUID(), roomId, itemId: item.id, buyerId: players[2], markedId: players[0], price: item.startingPrice });
+    expect(await startAuction(master)).toMatchObject({ ok: true });
+    expect((await running(roomId)).marked.userId).toBe(players[1]);
+  });
+
   test("a marked player who left keeps their place: the next seat after it is marked", async () => {
     const { roomId, master, players } = await newRoom(4);
     const [, , third, fourth] = players;
@@ -193,7 +202,7 @@ describe("the mark", () => {
 });
 
 describe("closeAuction", () => {
-  test("the marked player buys at the starting price: money and items move once", async () => {
+  test("with no offer, the marked player buys at the starting price, once", async () => {
     const { roomId, master, players } = await newRoom(2);
     const now = Date.now();
     await startAuction(master, now);
@@ -213,6 +222,22 @@ describe("closeAuction", () => {
     expect(await auctionState(roomId)).toEqual({ status: "sold", id, item, buyer: marked, price: item.startingPrice });
   });
 
+  test("the forced bid binds a marked player who has left", async () => {
+    const { roomId, master } = await newRoom(3);
+    const now = Date.now();
+    await startAuction(master, now);
+    const { id, item, marked } = await running(roomId, now);
+    await leaveRoom(marked.userId);
+
+    expect(await closeAuction(roomId, now + AUCTION_MS)).toBe(true);
+    expect(await salesIn(roomId)).toEqual([expect.objectContaining({ id, buyerId: marked.userId, price: item.startingPrice })]);
+    const [wallet] = await db
+      .select({ money: roomWallets.money })
+      .from(roomWallets)
+      .where(and(eq(roomWallets.roomId, roomId), eq(roomWallets.userId, marked.userId)));
+    expect(wallet.money).toBe(500 - item.startingPrice);
+  });
+
   test("nothing closes before the countdown ends", async () => {
     const { roomId, master } = await newRoom(2);
     const now = Date.now();
@@ -226,11 +251,11 @@ describe("closeAuction", () => {
     const { roomId, master } = await newRoom(2);
     const now = Date.now();
     await startAuction(master, now);
-    const { offer } = await running(roomId, now);
+    const { item } = await running(roomId, now);
 
     await Promise.all([closeAuction(roomId, now + AUCTION_MS), closeAuction(roomId, now + AUCTION_MS)]);
     expect(await salesIn(roomId)).toHaveLength(1);
-    expect((await seatedMembers(roomId)).map((m) => m.money).sort((a, b) => a - b)).toEqual([500 - offer, 500]);
+    expect((await seatedMembers(roomId)).map((m) => m.money).sort((a, b) => a - b)).toEqual([500 - item.startingPrice, 500]);
   });
 
   test("closing again after a crash between the commit and Redis changes nothing", async () => {
