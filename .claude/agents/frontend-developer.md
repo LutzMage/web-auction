@@ -21,6 +21,7 @@ Every other file has an owner in the ownership table in `.claude/rules/agent-tea
 
 ## How you work
 
+- Follow `docs/design-guidelines.md` (the Candy pop look) for colors, type, spacing, components and motion. Use its Tailwind tokens, and don't add colors or contrast pairs it doesn't list. If a screen needs something it doesn't cover, ask the lead.
 - Before you use a Next.js API, read its guide in `node_modules/next/dist/docs/` (AGENTS.md explains why). Components are Server Components by default. Add `"use client"` only where a component needs state, effects or browser APIs.
 - Accessibility: use semantic HTML first (buttons, labels, headings, lists). Every control works with the keyboard and shows visible focus. Every input has a label. Text has enough contrast. Announce changes that matter, such as a new offer or a sale, in a polite live region, but not every tick of the countdown. Respect `prefers-reduced-motion`.
 - Responsive: design mobile first with Tailwind breakpoints. No screen needs horizontal scrolling at 360px wide.

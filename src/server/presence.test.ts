@@ -1,0 +1,361 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { Server } from "socket.io";
+import { io as connectClient, type Socket } from "socket.io-client";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { db } from "@/db";
+import { users } from "@/db/schema";
+import type { ChatMessage, ClientToServerEvents, EnterReply, Member, ServerToClientEvents } from "@/lib/events";
+import { redis } from "@/lib/redis";
+import { sendMessage } from "./chat";
+import { clearGrace, GRACE_KEY, GRACE_MS, startGrace } from "./grace";
+import type { AppServer } from "./io";
+import { freeSeat, registerRoomHandlers, seedGrace, sweepGrace } from "./presence";
+import { createRoom, currentSeat, getOpenRoom, joinRoom, leaveRoom } from "./rooms";
+
+// Wrapped so a test can run the sweep or a reconnect inside one of the race windows, deterministically.
+vi.mock("./rooms", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./rooms")>();
+  return { ...actual, currentSeat: vi.fn(actual.currentSeat), leaveRoom: vi.fn(actual.leaveRoom) };
+});
+const actual = await vi.importActual<typeof import("./rooms")>("./rooms");
+
+type Client = Socket<ServerToClientEvents, ClientToServerEvents>;
+
+let io: AppServer;
+let url: string;
+const clients: Client[] = [];
+
+beforeAll(async () => {
+  const httpServer = createServer();
+  io = new Server(httpServer);
+  // Stands in for the Auth.js middleware in server.ts: each test client says which player it is.
+  io.use((socket, next) => {
+    socket.data.user = { id: socket.handshake.auth.userId, name: "player" };
+    next();
+  });
+  registerRoomHandlers(io);
+  await new Promise<void>((resolve) => httpServer.listen(0, resolve));
+  url = `http://localhost:${(httpServer.address() as AddressInfo).port}`;
+});
+
+afterEach(() => {
+  for (const client of clients.splice(0)) client.disconnect();
+});
+
+afterAll(() => io.close());
+
+async function newPlayers(count: number) {
+  const rows = await db
+    .insert(users)
+    .values(Array.from({ length: count }, () => ({ name: "player" })))
+    .returning({ id: users.id });
+  return rows.map((r) => r.id);
+}
+
+/** A room with `seated` players: the master first, then the others in seat order. */
+async function newRoom(seated = 1) {
+  const [master, ...others] = await newPlayers(seated);
+  const created = await createRoom(master);
+  if (!created.ok) throw new Error("setup: createRoom failed");
+  for (const id of others) await joinRoom(id, created.code);
+  return { code: created.code, roomId: created.roomId, master, others };
+}
+
+async function connect(userId: string) {
+  const client: Client = connectClient(url, { auth: { userId }, transports: ["websocket"], forceNew: true });
+  clients.push(client);
+  await new Promise<void>((resolve, reject) => {
+    client.once("connect", resolve);
+    client.once("connect_error", reject);
+  });
+  return client;
+}
+
+/** Connects a tab for the player and enters the room. */
+async function enter(userId: string, code: string) {
+  const client = await connect(userId);
+  const reply = await client.emitWithAck("room:enter", { code });
+  return { client, reply };
+}
+
+function nextMembers(client: Client) {
+  return new Promise<Member[]>((resolve) => client.once("room:members", ({ members }) => resolve(members)));
+}
+
+/**
+ * Enters and waits until `watcher` has seen the broadcast. The ack can arrive before the broadcast to
+ * another socket, and a later nextMembers(watcher) would otherwise catch this stale update.
+ */
+async function enterSeenBy(watcher: Client, userId: string, code: string) {
+  const seen = nextMembers(watcher);
+  const entered = await enter(userId, code);
+  await seen;
+  return entered;
+}
+
+const presence = (members: Member[]) => members.map((m) => [m.userId, m.online]);
+const deadline = (roomId: string, userId: string) => redis.zscore(GRACE_KEY, `${roomId}:${userId}`).then((s) => (s === null ? null : Number(s)));
+const inSocketRoom = async (roomId: string) => (await io.in(`room:${roomId}`).fetchSockets()).map((s) => s.data.user.id);
+
+/** Backdates a player's deadline, as if they had left more than 2 minutes ago. */
+const expireGrace = (roomId: string, userId: string) => startGrace(roomId, userId, Date.now() - GRACE_MS - 1000);
+
+function expectFreshDeadline(score: number | null, before: number) {
+  expect(score).toBeGreaterThanOrEqual(before + GRACE_MS);
+  expect(score).toBeLessThanOrEqual(Date.now() + GRACE_MS);
+}
+
+describe("room:enter", () => {
+  test("replies with the snapshot, the player online, and clears their deadline", async () => {
+    const before = Date.now();
+    const { code, roomId, master, others } = await newRoom(2);
+    expectFreshDeadline(await deadline(roomId, master), before); // a new seat starts with the grace
+    expectFreshDeadline(await deadline(roomId, others[0]), before);
+
+    const { reply } = await enter(master, code.toLowerCase());
+    expect(reply).toEqual({
+      ok: true,
+      snapshot: {
+        code,
+        members: [
+          { userId: master, name: "player", isMaster: true, online: true },
+          { userId: others[0], name: "player", isMaster: false, online: false },
+        ],
+        messages: [],
+      },
+    });
+    expect(await deadline(roomId, master)).toBeNull();
+  });
+
+  test("tells the players already in the room, with both online", async () => {
+    const { code, master, others } = await newRoom(2);
+    const { client: first } = await enter(master, code);
+
+    const update = nextMembers(first);
+    await enter(others[0], code);
+    expect(presence(await update)).toEqual([
+      [master, true],
+      [others[0], true],
+    ]);
+  });
+
+  test("refuses a player without a seat, an unknown or bad code, and a closed room", async () => {
+    const { code, roomId, master } = await newRoom();
+    const [stranger] = await newPlayers(1);
+    const client = await connect(stranger);
+
+    expect(await client.emitWithAck("room:enter", { code })).toEqual({ ok: false, error: "no_seat" });
+    expect(await client.emitWithAck("room:enter", { code: "ZZZZZ2" })).toEqual({ ok: false, error: "not_found" });
+    expect(await client.emitWithAck("room:enter", { code: 42 } as never)).toEqual({ ok: false, error: "not_found" });
+
+    await leaveRoom(master);
+    expect(await (await connect(master)).emitWithAck("room:enter", { code })).toEqual({ ok: false, error: "closed" });
+    expect(await inSocketRoom(roomId)).toEqual([]);
+  });
+});
+
+describe("chat", () => {
+  test("a message sent by one tab reaches the others in the room, and only the ack reaches the sender", async () => {
+    const { code, master, others } = await newRoom(2);
+    const { client: sender } = await enter(master, code);
+    const { client: reader } = await enterSeenBy(sender, others[0], code);
+    const echoed = vi.fn();
+    sender.on("chat:message", echoed);
+    const received = new Promise<ChatMessage>((resolve) => reader.once("chat:message", resolve));
+
+    const reply = await sender.emitWithAck("chat:send", { body: "  hello  " });
+    expect(reply).toMatchObject({ ok: true, message: { userId: master, name: "player", body: "hello" } });
+    expect(await received).toEqual(reply.ok && reply.message);
+    // The server emits the broadcast before the ack, so the sender would already have it here.
+    expect(echoed).not.toHaveBeenCalled();
+  });
+
+  test("refuses empty, spaces-only, over 500 characters and malformed bodies", async () => {
+    const { code, master } = await newRoom();
+    const { client } = await enter(master, code);
+    const send = (body: unknown) => client.emitWithAck("chat:send", { body } as never);
+    const invalid = { ok: false, error: "invalid" };
+
+    expect(await send("")).toEqual(invalid);
+    expect(await send(" \n\t ")).toEqual(invalid);
+    expect(await send("a".repeat(501))).toEqual(invalid);
+    expect(await send(42)).toEqual(invalid);
+    expect(await send("nul\0byte")).toEqual(invalid);
+    expect(await client.emitWithAck("chat:send", null as never)).toEqual(invalid);
+    expect(await send("a".repeat(500))).toMatchObject({ ok: true, message: { body: "a".repeat(500) } });
+    expect(await send(` ${"b".repeat(500)} `)).toMatchObject({ ok: true }); // the limit counts after trimming
+  });
+
+  test("refuses a player without a seat", async () => {
+    const [stranger] = await newPlayers(1);
+    expect(await (await connect(stranger)).emitWithAck("chat:send", { body: "hi" })).toEqual({ ok: false, error: "no_seat" });
+  });
+
+  test("after 55 messages, entering shows the last 50, oldest first", async () => {
+    const { code, master } = await newRoom();
+    const start = Date.now();
+    // One a second on the rate limiter's clock, so it never refuses one.
+    for (let i = 1; i <= 55; i++) expect((await sendMessage(master, `m${i}`, start + i * 1000)).ok).toBe(true);
+
+    const { reply } = await enter(master, code);
+    if (!reply.ok) throw new Error("enter failed");
+    expect(reply.snapshot.messages.map((m) => m.body)).toEqual(Array.from({ length: 50 }, (_, i) => `m${i + 6}`));
+  });
+});
+
+describe("disconnecting", () => {
+  test("closing the last tab shows the player away and starts their grace", async () => {
+    const { code, roomId, master, others } = await newRoom(2);
+    const { client: first } = await enter(master, code);
+    const { client: second } = await enterSeenBy(first, others[0], code);
+
+    const update = nextMembers(first);
+    const before = Date.now();
+    second.disconnect();
+    expect(presence(await update)).toEqual([
+      [master, true],
+      [others[0], false],
+    ]);
+    expectFreshDeadline(await deadline(roomId, others[0]), before);
+  });
+
+  test("closing one of two tabs keeps the player online, with no deadline", async () => {
+    const { code, roomId, master } = await newRoom();
+    const { client: tab1 } = await enter(master, code);
+    await enter(master, code);
+
+    tab1.disconnect();
+    await vi.waitFor(async () => expect(await inSocketRoom(roomId)).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 50)); // let the disconnect handler finish
+    expect(await deadline(roomId, master)).toBeNull();
+  });
+});
+
+describe("leaving", () => {
+  test("takes the player's tabs out of the room and tells the others right away", async () => {
+    const { code, roomId, master, others } = await newRoom(2);
+    const { client: first } = await enter(master, code);
+    await enterSeenBy(first, others[0], code);
+    await enterSeenBy(first, others[0], code); // a second tab
+
+    const update = nextMembers(first);
+    expect(await freeSeat(io, others[0])).toEqual({ roomId, closed: false });
+    expect(presence(await update)).toEqual([[master, true]]);
+    expect(await inSocketRoom(roomId)).toEqual([master]);
+    expect(await deadline(roomId, others[0])).toBeNull();
+  });
+});
+
+describe("the grace sweep", () => {
+  test("frees a seat whose deadline passed and tells the room", async () => {
+    const { code, roomId, master, others } = await newRoom(2);
+    const { client } = await enter(master, code);
+    await expireGrace(roomId, others[0]);
+
+    const update = nextMembers(client);
+    await sweepGrace(io);
+    expect(presence(await update)).toEqual([[master, true]]);
+    expect(await currentSeat(others[0])).toBeNull();
+    expect(await deadline(roomId, others[0])).toBeNull();
+  });
+
+  test("closes a room whose last seat it frees", async () => {
+    const { code, roomId, master } = await newRoom();
+    await expireGrace(roomId, master);
+    await sweepGrace(io);
+    expect(await getOpenRoom(code)).toBeNull();
+  });
+
+  test("leaves seats alone until their deadline passes", async () => {
+    const { roomId, master } = await newRoom();
+    await sweepGrace(io);
+    expect(await currentSeat(master)).toMatchObject({ roomId });
+    expect(await deadline(roomId, master)).not.toBeNull();
+  });
+
+  test("keeps the seat of a player who is online, and drops the stale deadline", async () => {
+    const { code, roomId, master } = await newRoom();
+    await enter(master, code);
+    await expireGrace(roomId, master);
+
+    await sweepGrace(io);
+    expect(await currentSeat(master)).toMatchObject({ roomId });
+    expect(await deadline(roomId, master)).toBeNull();
+  });
+
+  test("doesn't free a seat in another room than the deadline's", async () => {
+    const { roomId: oldRoom, master } = await newRoom();
+    const { code: newCode, roomId: newRoomId } = await newRoom();
+    await leaveRoom(master);
+    await joinRoom(master, newCode);
+    await expireGrace(oldRoom, master);
+
+    await sweepGrace(io);
+    expect(await currentSeat(master)).toMatchObject({ roomId: newRoomId });
+  });
+
+  test("a reconnect racing the sweep ends either seated and in the room, or neither", async () => {
+    for (let i = 0; i < 10; i++) {
+      const { code, roomId, master } = await newRoom();
+      await expireGrace(roomId, master);
+      const client = await connect(master);
+
+      const [, reply] = await Promise.all([sweepGrace(io), client.emitWithAck("room:enter", { code }) as Promise<EnterReply>]);
+      const seat = await currentSeat(master);
+      expect(await inSocketRoom(roomId)).toEqual(seat ? [master] : []);
+      expect(await deadline(roomId, master)).toBeNull();
+      if (seat) expect(reply.ok).toBe(true);
+    }
+  });
+
+  test("a sweep that frees the seat while the player is entering keeps them out of the room", async () => {
+    const { code, roomId, master } = await newRoom();
+    await expireGrace(roomId, master);
+    const client = await connect(master);
+    // room:enter has just seen the seat when the sweep frees it.
+    vi.mocked(currentSeat).mockImplementationOnce(async (userId) => {
+      const seat = await actual.currentSeat(userId);
+      await sweepGrace(io);
+      return seat;
+    });
+
+    expect(await client.emitWithAck("room:enter", { code })).toEqual({ ok: false, error: "no_seat" });
+    expect(await inSocketRoom(roomId)).toEqual([]);
+    expect(await currentSeat(master)).toBeNull();
+  });
+
+  test("a player entering just before the sweep frees their seat is told it's gone", async () => {
+    const { code, roomId, master, others } = await newRoom(2);
+    await expireGrace(roomId, others[0]);
+    const client = await connect(others[0]);
+    // The sweep has found them offline when they enter, just before it frees the seat.
+    let reply: EnterReply | undefined;
+    vi.mocked(leaveRoom).mockImplementationOnce(async (userId, room) => {
+      reply = await client.emitWithAck("room:enter", { code });
+      return actual.leaveRoom(userId, room);
+    });
+    const update = nextMembers(client);
+
+    await sweepGrace(io);
+    expect(reply).toMatchObject({ ok: true }); // entered in time for a snapshot...
+    expect(presence(await update)).toEqual([[master, false]]); // ...then learned the seat is gone
+    expect(await currentSeat(others[0])).toBeNull();
+    expect(await inSocketRoom(roomId)).toEqual([]);
+  });
+});
+
+describe("seeding on server start", () => {
+  test("gives open seats without a deadline a fresh one, and keeps the ones that exist", async () => {
+    const { roomId: a, master: playerA } = await newRoom();
+    const { roomId: b, master: playerB } = await newRoom();
+    await clearGrace(a, playerA);
+    await startGrace(b, playerB, 1000);
+
+    const before = Date.now();
+    await seedGrace();
+    expectFreshDeadline(await deadline(a, playerA), before);
+    expect(await deadline(b, playerB)).toBe(1000 + GRACE_MS);
+    await clearGrace(b, playerB); // or a later sweep in this file would free it
+  });
+});

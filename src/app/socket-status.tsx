@@ -17,5 +17,5 @@ export function SocketStatus() {
     socket.connect();
   }, []);
 
-  return <p>Real-time server: {connected ? "connected" : "disconnected"}</p>;
+  return <p className="text-sm text-ink-soft">Real-time server: {connected ? "connected" : "disconnected"}</p>;
 }

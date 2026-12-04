@@ -8,6 +8,20 @@
       "when": 1796237824073,
       "tag": "0000_furry_true_believers",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796322303746,
+      "tag": "0001_rooms_and_members",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796344567331,
+      "tag": "0002_messages",
+      "breakpoints": true
     }
   ]
 }
