@@ -608,4 +608,33 @@ describe("auctions", () => {
     const buyer = (await members).find((m) => m.userId === auction.marked.userId);
     expect(buyer).toMatchObject({ money: 500 - auction.item.startingPrice, items: 1 });
   });
+
+  test("auction:bid refuses an amount that isn't a positive whole number", async () => {
+    const { tabs } = await auctionRoom();
+    for (const payload of [{ amount: 0 }, { amount: -5 }, { amount: 1.5 }, { amount: "100" }, {}, null]) {
+      // Not the contract's payload type: this is what a hand-written client could send.
+      expect(await tabs.ana.emitWithAck("auction:bid", payload as never)).toEqual({ ok: false, error: "invalid" });
+    }
+  });
+
+  test("an accepted offer reaches the whole room; a refused one only the bidder", async () => {
+    const { ana, tabs } = await auctionRoom();
+    const opened = nextAuction(tabs.ana);
+    await tabs.hosty.emitWithAck("auction:start");
+    const auction = await opened;
+    if (auction.status !== "running") throw new Error("not running");
+    const price = auction.item.startingPrice;
+
+    const states = [nextAuction(tabs.hosty), nextAuction(tabs.ana)];
+    expect(await tabs.ana.emitWithAck("auction:bid", { amount: price })).toEqual({ ok: true });
+    for (const state of await Promise.all(states)) {
+      expect(state).toMatchObject({ status: "running", id: auction.id, offer: price, bidder: { userId: ana } });
+    }
+
+    let broadcast = false;
+    tabs.hosty.once("auction:state", () => (broadcast = true));
+    expect(await tabs.ana.emitWithAck("auction:bid", { amount: price + 1 })).toEqual({ ok: false, error: "highest" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(broadcast).toBe(false);
+  });
 });

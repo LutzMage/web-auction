@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AuctionState, BannedPlayer, ChatMessage, Member, ModerationReply } from "@/lib/events";
 import { socket } from "@/lib/socket";
 import { AuctionPanel, startErrorText } from "./auction-panel";
+import { BID_TIMEOUT, bidReason } from "./bid-reason";
 import { ChatPanel, type Outgoing } from "./chat-panel";
 import { useClockAt, isMuted } from "./clock";
 import { MemberList, type ListedMember, type ModerationEvent } from "./member-list";
@@ -75,6 +76,27 @@ export function RoomLive({
   // Re-renders once when the next mute ends, so tags and the message box come back by themselves.
   const now = useClockAt(members.map((m) => m.mutedUntil));
   const myMute = members.find((m) => m.userId === me)?.mutedUntil;
+
+  // The latest auction, for the socket callback below, which must not read a stale one.
+  const auctionRef = useRef(auction);
+  useEffect(() => {
+    auctionRef.current = auction;
+  }, [auction]);
+
+  // Resolves to the reason the offer was refused, or null when accepted. Like the start, a timeout is safe:
+  // an offer that did land and is sent again is refused as too low or highest, never taken twice.
+  const bid = useCallback(
+    (amount: number) =>
+      new Promise<string | null>((resolve) =>
+        socket.timeout(5000).emit("auction:bid", { amount }, (err, reply) => {
+          if (err) return resolve(BID_TIMEOUT);
+          const { state } = auctionRef.current;
+          const held = state.status === "running" && state.offer !== null && state.bidder ? { offer: state.offer, name: state.bidder.name } : null;
+          resolve(bidReason(reply, held));
+        }),
+      ),
+    [],
+  );
 
   const startAuction = useCallback(() => {
     setStarting(true);
@@ -173,8 +195,14 @@ export function RoomLive({
     const onAuction = (state: AuctionState) => {
       setAuction(hold(state));
       setStartError(null);
-      if (state.status === "running") setAnnouncement(`${state.item.name} is up at $${state.item.startingPrice}. ${state.marked.name} is marked`);
-      if (state.status === "sold") setAnnouncement(`Sold to ${state.buyer.name} for $${state.price}`);
+      if (state.status === "running") {
+        setAnnouncement(
+          state.offer === null || state.bidder === null
+            ? `${state.item.name} is up at $${state.item.startingPrice}. ${state.marked.name} is marked`
+            : `${state.bidder.name} offers $${state.offer}`,
+        );
+      }
+      if (state.status === "sold") setAnnouncement(`${state.item.name} sold to ${state.buyer.name} for $${state.price}`);
     };
     const onMessage = (m: ChatMessage) => setMessages((list) => merge(list, m));
     const onDisconnect = () => {
@@ -230,12 +258,15 @@ export function RoomLive({
         <AuctionPanel
           auction={auction.state}
           offset={auction.offset}
+          me={me}
+          myMoney={members.find((m) => m.userId === me)?.money}
           isMaster={isMaster}
           seated={members.length}
           starting={starting}
           startError={startError}
           announcement={announcement}
           onStart={startAuction}
+          onBid={bid}
         />
       )}
       {live && (
@@ -247,6 +278,7 @@ export function RoomLive({
           reconnecting={reconnecting}
           mutedUntil={isMuted(myMute, now) ? myMute! : null}
           onSend={send}
+          onBid={bid}
           onRetry={retry}
         />
       )}

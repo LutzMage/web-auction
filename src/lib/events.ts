@@ -69,6 +69,20 @@ export type ModerationReply = { ok: true } | { ok: false; error: ModerationError
  */
 export type AuctionStartError = "not_master" | "running" | "too_few_players" | "no_items" | "nobody_can_pay";
 export type AuctionStartReply = { ok: true } | { ok: false; error: AuctionStartError };
+/**
+ * Checked in this order. invalid: `amount` isn't a positive whole number. no_seat: the bidder holds no seat.
+ * no_auction: none runs in their room. ended: it arrived at or after the end, by the server's clock (or the
+ * sale is closing). highest: the bidder already holds the current offer. too_low: below `minimum`. too_much:
+ * above the bidder's money.
+ */
+export type AuctionBidError = "invalid" | "no_seat" | "no_auction" | "ended" | "highest" | "too_low" | "too_much";
+export type AuctionBidReply =
+  | { ok: true }
+  | { ok: false; error: Exclude<AuctionBidError, "too_low" | "too_much"> }
+  // offer: the current offer, null before the first. minimum: the least the server accepts now: the starting
+  // price before the first offer, else the current offer + $1.
+  | { ok: false; error: "too_low"; offer: number | null; minimum: number }
+  | { ok: false; error: "too_much"; money: number };
 
 export interface ClientToServerEvents {
   "room:enter": (payload: { code: string }, ack: (reply: EnterReply) => void) => void;
@@ -86,12 +100,15 @@ export interface ClientToServerEvents {
   // No payload: socket.emitWithAck("auction:start"). On success the whole room, the caller included, gets
   // auction:state with the running auction. A refusal reaches only the caller.
   "auction:start": (ack: (reply: AuctionStartReply) => void) => void;
+  // An offer in the bidder's room. On success the whole room, the bidder included, gets auction:state with the
+  // new offer, bidder and endsAt (10 seconds from now). A refusal reaches only the bidder and changes nothing.
+  "auction:bid": (payload: { amount: number }, ack: (reply: AuctionBidReply) => void) => void;
 }
 
 export interface ServerToClientEvents {
   "room:members": (payload: RoomPeople) => void;
   "chat:message": (message: ChatMessage) => void;
-  // To the room on every start and sale. A sale also sends room:members, since money and items changed.
+  // To the room on every start, accepted offer and sale. A sale also sends room:members, since money and items changed.
   "auction:state": (state: AuctionState) => void;
 }
 
@@ -101,6 +118,8 @@ export const MESSAGE_MAX_LENGTH = 500;
 export const RoomEnterPayload = z.object({ code: z.string().max(32) });
 // The player a room master tool acts on.
 export const TargetPayload = z.object({ userId: z.uuid() });
+// Whole dollars. z.int() also refuses NaN, Infinity and anything past the safe integer range.
+export const AuctionBidPayload = z.object({ amount: z.int().positive() });
 // Zod counts UTF-16 units, never fewer than the database CHECK's char_length, so a body that passes here
 // always fits. Postgres text can't hold NUL, which would fail the insert instead of answering "invalid".
 export const ChatSendPayload = z.object({

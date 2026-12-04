@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, isNull, notExists, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { items, roomMembers, rooms, roomWallets, sales, users } from "@/db/schema";
-import type { AuctionStartError, AuctionState } from "@/lib/events";
+import type { AuctionBidReply, AuctionStartError, AuctionState } from "@/lib/events";
 import { redis } from "@/lib/redis";
 
 export const AUCTION_MS = 10_000;
@@ -40,7 +40,27 @@ redis.call('DEL', KEYS[1])
 redis.call('ZREM', KEYS[2], ARGV[1])
 return 1`;
 
+// KEYS: the auction hash, auction-ends. ARGV: room id, now, AUCTION_MS, amount, money, bidder id, bidder name,
+// the auction id the caller read before the money.
+// Checks and applies one offer, in the spec's order. Redis runs one script at a time, so two offers at the same
+// moment apply in turn: the second sees the first and must beat it. Returns {'ok'} or {error, ...extras}.
+const BID = `
+local a = redis.call('HMGET', KEYS[1], 'id', 'endsAt', 'closing', 'bidderId', 'offer', 'startingPrice')
+if not a[1] then return {'no_auction'} end
+local now = tonumber(ARGV[2])
+-- Another id: the auction this offer was for has closed and the next one started. Closing: the sweep claimed it.
+if a[1] ~= ARGV[8] or a[3] or now >= tonumber(a[2]) then return {'ended'} end
+if a[4] == ARGV[6] then return {'highest'} end
+local minimum = a[5] and tonumber(a[5]) + 1 or tonumber(a[6])
+if tonumber(ARGV[4]) < minimum then return {'too_low', tostring(minimum), a[5] or ''} end
+if tonumber(ARGV[4]) > tonumber(ARGV[5]) then return {'too_much'} end
+local endsAt = now + tonumber(ARGV[3])
+redis.call('HSET', KEYS[1], 'offer', ARGV[4], 'bidderId', ARGV[6], 'bidderName', ARGV[7], 'endsAt', endsAt)
+redis.call('ZADD', KEYS[2], endsAt, ARGV[1])
+return {'ok'}`;
+
 type StartResult = { ok: true; roomId: string } | { ok: false; error: AuctionStartError };
+type BidResult = { ok: true; roomId: string } | Extract<AuctionBidReply, { ok: false }>;
 
 function runningState(a: Record<string, string>, now: number): AuctionState {
   return {
@@ -126,6 +146,54 @@ export function startAuction(callerId: string, now = Date.now()): Promise<StartR
     const opened = await redis.eval(OPEN, 2, auctionKey(room.id), AUCTION_ENDS_KEY, room.id, auction.endsAt, ...Object.entries(auction).flat());
     return opened === 1 ? { ok: true, roomId: room.id } : { ok: false, error: "running" };
   });
+}
+
+/**
+ * An offer of `amount` (a positive whole number, already checked) by the player, in their room's auction, timed
+ * at `now`. Accepted, it becomes the current offer and the countdown restarts at AUCTION_MS.
+ */
+export async function placeBid(userId: string, amount: number, now = Date.now()): Promise<BidResult> {
+  const [seat] = await db
+    .select({ roomId: roomMembers.roomId, name: users.name })
+    .from(roomMembers)
+    .innerJoin(users, eq(users.id, roomMembers.userId))
+    .where(and(eq(roomMembers.userId, userId), isNull(roomMembers.leftAt)));
+  if (!seat) return { ok: false, error: "no_seat" };
+
+  // Which auction, then the money, in that order. Money only moves when a sale closes, and a sale ends the
+  // auction it belongs to. So if the script still finds this auction running, no sale has happened since the
+  // money was read. Reading the money first could pair the money from before the last sale with the next auction.
+  const auctionId = await redis.hget(auctionKey(seat.roomId), "id");
+  if (!auctionId) return { ok: false, error: "no_auction" };
+  const [wallet] = await db
+    .select({ money: roomWallets.money })
+    .from(roomWallets)
+    .where(and(eq(roomWallets.roomId, seat.roomId), eq(roomWallets.userId, userId)));
+
+  const [result, ...extras] = (await redis.eval(
+    BID,
+    2,
+    auctionKey(seat.roomId),
+    AUCTION_ENDS_KEY,
+    seat.roomId,
+    now,
+    AUCTION_MS,
+    amount,
+    wallet.money,
+    userId,
+    seat.name,
+    auctionId,
+  )) as string[];
+  switch (result) {
+    case "ok":
+      return { ok: true, roomId: seat.roomId };
+    case "too_low":
+      return { ok: false, error: "too_low", minimum: Number(extras[0]), offer: extras[1] === "" ? null : Number(extras[1]) };
+    case "too_much":
+      return { ok: false, error: "too_much", money: wallet.money };
+    default:
+      return { ok: false, error: result as "no_auction" | "ended" | "highest" };
+  }
 }
 
 /**

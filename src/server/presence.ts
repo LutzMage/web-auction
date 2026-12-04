@@ -1,5 +1,6 @@
 import type { Socket } from "socket.io";
 import {
+  AuctionBidPayload,
   ChatSendPayload,
   RoomEnterPayload,
   TargetPayload,
@@ -10,7 +11,7 @@ import {
 } from "@/lib/events";
 import { normalizeRoomCode } from "@/lib/room-code";
 import { redis } from "@/lib/redis";
-import { auctionState, closeAuction, overdueAuctions, startAuction } from "./auction";
+import { auctionState, closeAuction, overdueAuctions, placeBid, startAuction } from "./auction";
 import { lastMessages, sendMessage } from "./chat";
 import { clearGrace, GRACE_KEY, GRACE_MS, startGrace } from "./grace";
 import type { AppServer, SocketData } from "./io";
@@ -128,6 +129,22 @@ export function registerRoomHandlers(io: AppServer): void {
         ack({ ok: true });
       } catch (err) {
         console.error("auction:start failed", err);
+      }
+    });
+
+    // Mute doesn't apply: an offer isn't a chat message (spec 003).
+    socket.on("auction:bid", async (payload, ack) => {
+      if (typeof ack !== "function") return;
+      try {
+        const parsed = AuctionBidPayload.safeParse(payload);
+        if (!parsed.success) return ack({ ok: false, error: "invalid" });
+        // Timed here, when the offer reaches the server: its clock decides, never the page's.
+        const bid = await placeBid(userId, parsed.data.amount, Date.now());
+        if (!bid.ok) return ack(bid);
+        await broadcastAuction(io, bid.roomId);
+        ack({ ok: true });
+      } catch (err) {
+        console.error("auction:bid failed", err);
       }
     });
 

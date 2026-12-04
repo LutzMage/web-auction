@@ -54,17 +54,17 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 3: Offers
 
-- [ ] **backend:** `auction:bid` in the contract, with every error and its extra values.
-- [ ] **backend:** The offer Lua script and the new end time.
-- [ ] **backend:** Tests: every refusal in order, the $1 raise, an offer at the end time, two offers at once, the marked player raising again, a bidder who leaves, a muted bidder, an offer racing the closer.
-- [ ] **backend:** Before the first offer, `too_low` below the starting price ([clarification 01](clarification_01.md)). Tests: the first offer at exactly the starting price, one below it, the marked player making the first offer, and a lone offer from a player who isn't marked buying the item.
-- [ ] **frontend:** The bid box: **Bid $X**, the amount field, and its states.
-- [ ] **frontend:** **Bid $X** shows the starting price before the first offer ([clarification 01](clarification_01.md)).
-- [ ] **frontend:** The pending offer with `useOptimistic`, and the reason when refused.
-- [ ] **frontend:** `/bid` in the chat box, and its help line.
-- [ ] **frontend:** Offers in the polite live region, keyboard use, and 360px.
-- [ ] **frontend:** End-to-end tests: a bidding war, `/bid`, a refused offer, and AC-15.
-- [ ] **qa:** Run the gates.
+- [x] **backend:** `auction:bid` in the contract, with every error and its extra values.
+- [x] **backend:** The offer Lua script and the new end time.
+- [x] **backend:** Tests: every refusal in order, the $1 raise, an offer at the end time, two offers at once, the marked player raising again, a bidder who leaves, a muted bidder, an offer racing the closer.
+- [x] **backend:** Before the first offer, `too_low` below the starting price ([clarification 01](clarification_01.md)). Tests: the first offer at exactly the starting price, one below it, the marked player making the first offer, and a lone offer from a player who isn't marked buying the item.
+- [x] **frontend:** The bid box: **Bid $X**, the amount field, and its states.
+- [x] **frontend:** **Bid $X** shows the starting price before the first offer ([clarification 01](clarification_01.md)).
+- [x] **frontend:** The pending offer with `useOptimistic`, and the reason when refused.
+- [x] **frontend:** `/bid` in the chat box, and its help line.
+- [x] **frontend:** Offers in the polite live region, keyboard use, and 360px.
+- [x] **frontend:** End-to-end tests: a bidding war, `/bid`, a refused offer, and AC-15.
+- [x] **qa:** Run the gates.
 - [ ] **user:** Check AC-03, AC-04, AC-05, AC-07, AC-08, AC-09, AC-10, AC-11, AC-13 and AC-15 by hand.
 
 ## Phase 4: Documentation
@@ -87,17 +87,17 @@ Only the user checks these. Use three players (Hosty, Ana and Bruno), each in th
 
 - [x] AC-01: Only the room master can start an auction
 - [x] AC-02: Starting an auction (changed by clarification 01)
-- [ ] AC-03: A raise with the button
-- [ ] AC-04: `/bid` in the chat
-- [ ] AC-05: Refused offers
+- [x] AC-03: A raise with the button
+- [x] AC-04: `/bid` in the chat
+- [x] AC-05: Refused offers
 - [x] AC-06: The sale (changed by clarification 01)
-- [ ] AC-07: Bidding in the last second
-- [ ] AC-08: A muted player bids
-- [ ] AC-09: Reloading, rejoining, and a bidder who leaves
-- [ ] AC-10: A restart during an auction
-- [ ] AC-11: A late offer
+- [x] AC-07: Bidding in the last second
+- [x] AC-08: A muted player bids
+- [x] AC-09: Reloading, rejoining, and a bidder who leaves
+- [x] AC-10: A restart during an auction
+- [x] AC-11: A late offer
 - [x] AC-12: Items sell once, and running out
 - [ ] AC-13: Keyboard only, and 360px wide
 - [x] AC-14: The marking order
-- [ ] AC-15: A lone offer at the starting price wins (clarification 01)
+- [x] AC-15: A lone offer at the starting price wins (clarification 01)
 - [ ] **user:** Commit the work. The lead then sets the spec to `Done`.

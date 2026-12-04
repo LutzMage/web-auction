@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, ne } from "drizzle-orm";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { db } from "@/db";
-import { items, roomWallets, sales, users } from "@/db/schema";
+import { items, rooms, roomWallets, sales, users } from "@/db/schema";
 import { redis } from "@/lib/redis";
-import { AUCTION_ENDS_KEY, AUCTION_MS, auctionKey, auctionState, closeAuction, startAuction } from "./auction";
+import { AUCTION_ENDS_KEY, AUCTION_MS, auctionKey, auctionState, closeAuction, placeBid, startAuction } from "./auction";
+import { banMember, muteMember } from "./moderation";
 import { createRoom, joinRoom, leaveRoom, seatedMembers } from "./rooms";
 
 // Every test signs up its own players and rooms. Items are the 34 seeded by migration 0005, shared by all rooms.
@@ -288,5 +289,176 @@ describe("closeAuction", () => {
     expect(await salesIn(roomId)).toEqual([]);
     const wallets = await db.select({ money: roomWallets.money }).from(roomWallets).where(and(eq(roomWallets.roomId, roomId), ne(roomWallets.money, 500)));
     expect(wallets).toEqual([]);
+  });
+});
+
+describe("placeBid", () => {
+  /** A room of 3 with a running auction started at `now`, and a bidder who is neither the room master nor marked. */
+  async function biddingRoom() {
+    const room = await newRoom(3);
+    const now = Date.now();
+    await startAuction(room.master, now);
+    const auction = await running(room.roomId, now);
+    const marked = auction.marked.userId;
+    const bidder = room.players.find((p) => p !== marked && p !== room.master)!;
+    const other = room.players.find((p) => p !== marked && p !== bidder)!; // the master, unless the master is marked
+    return { ...room, now, auction, sp: auction.item.startingPrice, marked, bidder, other };
+  }
+
+  const walletOf = (roomId: string, userId: string) =>
+    db
+      .select({ money: roomWallets.money })
+      .from(roomWallets)
+      .where(and(eq(roomWallets.roomId, roomId), eq(roomWallets.userId, userId)))
+      .then(([w]) => w.money);
+
+  /** Holds the room's row lock until the returned function is called, so a sale waits mid-close. */
+  async function holdRoomLock(roomId: string) {
+    let release!: () => void;
+    const holding = new Promise<void>((resolve) => (release = resolve));
+    let done!: Promise<unknown>;
+    await new Promise<void>((locked) => {
+      done = db.transaction(async (tx) => {
+        await tx.select({ id: rooms.id }).from(rooms).where(eq(rooms.id, roomId)).for("update");
+        locked();
+        await holding;
+      });
+    });
+    return () => {
+      release();
+      return done;
+    };
+  }
+
+  test("no_seat for a player without a seat, no_auction in a room without one", async () => {
+    const [stranger] = await newPlayers(1);
+    expect(await placeBid(stranger, 100)).toEqual({ ok: false, error: "no_seat" });
+    const { players } = await newRoom(2);
+    expect(await placeBid(players[1], 100)).toEqual({ ok: false, error: "no_auction" });
+  });
+
+  test("the first offer at exactly the starting price is accepted and restarts the countdown; one below is too_low", async () => {
+    const { roomId, now, sp, bidder } = await biddingRoom();
+    expect(await placeBid(bidder, sp - 1, now + 1_000)).toEqual({ ok: false, error: "too_low", offer: null, minimum: sp });
+
+    expect(await placeBid(bidder, sp, now + 3_000)).toEqual({ ok: true, roomId });
+    const state = await running(roomId);
+    expect(state).toMatchObject({ offer: sp, bidder: { userId: bidder, name: expect.any(String) }, endsAt: now + 3_000 + AUCTION_MS });
+    expect(Number(await redis.zscore(AUCTION_ENDS_KEY, roomId))).toBe(now + 3_000 + AUCTION_MS);
+    // The old end has passed, but the offer moved it: nothing closes.
+    expect(await closeAuction(roomId, now + AUCTION_MS)).toBe(false);
+  });
+
+  test("after the first offer, a raise must beat it by at least $1", async () => {
+    const { roomId, now, sp, bidder, other } = await biddingRoom();
+    await placeBid(bidder, sp, now);
+    expect(await placeBid(other, sp, now + 1)).toEqual({ ok: false, error: "too_low", offer: sp, minimum: sp + 1 });
+    expect(await placeBid(other, sp + 1, now + 2)).toEqual({ ok: true, roomId });
+    expect(await running(roomId)).toMatchObject({ offer: sp + 1, bidder: { userId: other } });
+  });
+
+  test("too_much above the bidder's money, with their money", async () => {
+    const { roomId, now, sp, bidder } = await biddingRoom();
+    await setMoney(roomId, [bidder], sp + 5);
+    expect(await placeBid(bidder, sp + 6, now)).toEqual({ ok: false, error: "too_much", money: sp + 5 });
+    expect(await placeBid(bidder, sp + 5, now)).toEqual({ ok: true, roomId });
+  });
+
+  test("refusals come in the spec's order: ended before highest, highest before too_low, too_low before too_much", async () => {
+    const { roomId, now, sp, bidder, other } = await biddingRoom();
+    await placeBid(bidder, sp, now);
+    const endsAt = now + AUCTION_MS;
+    expect(await placeBid(bidder, sp + 10, endsAt)).toEqual({ ok: false, error: "ended" }); // also the highest
+    expect(await placeBid(bidder, sp - 1, now + 1)).toEqual({ ok: false, error: "highest" }); // also too low
+    await setMoney(roomId, [other], 0);
+    expect(await placeBid(other, sp, now + 1)).toMatchObject({ ok: false, error: "too_low" }); // also too much
+  });
+
+  test("an offer at exactly the end time is ended, by the clock passed in; a millisecond before is accepted", async () => {
+    const { roomId, now, sp, bidder, other } = await biddingRoom();
+    expect(await placeBid(bidder, sp, now + AUCTION_MS)).toEqual({ ok: false, error: "ended" });
+    expect(await placeBid(other, sp, now + AUCTION_MS - 1)).toEqual({ ok: true, roomId });
+  });
+
+  test("two offers at the same moment: exactly one is accepted", async () => {
+    for (let i = 0; i < 5; i++) {
+      const { roomId, now, sp, bidder, other } = await biddingRoom();
+      const results = await Promise.all([placeBid(bidder, sp, now + 1), placeBid(other, sp, now + 1)]);
+      expect(results).toEqual(
+        expect.arrayContaining([{ ok: true, roomId }, { ok: false, error: "too_low", offer: sp, minimum: sp + 1 }]),
+      );
+      const winner = results[0].ok ? bidder : other;
+      expect(await running(roomId)).toMatchObject({ offer: sp, bidder: { userId: winner } });
+    }
+  });
+
+  test("the marked player can offer first, raise again after being outbid, and buys at their last offer", async () => {
+    const { roomId, now, sp, marked, bidder } = await biddingRoom();
+    expect(await placeBid(marked, sp, now)).toEqual({ ok: true, roomId });
+    expect(await placeBid(bidder, sp + 1, now + 1)).toEqual({ ok: true, roomId });
+    expect(await placeBid(marked, sp + 2, now + 2)).toEqual({ ok: true, roomId });
+
+    expect(await closeAuction(roomId, now + 2 + AUCTION_MS)).toBe(true);
+    expect(await salesIn(roomId)).toEqual([expect.objectContaining({ buyerId: marked, markedId: marked, price: sp + 2 })]);
+    expect(await walletOf(roomId, marked)).toBe(500 - sp - 2);
+    expect(await walletOf(roomId, bidder)).toBe(500);
+  });
+
+  test("a lone offer from a player who isn't marked buys the item, and the marked player pays nothing", async () => {
+    const { roomId, now, sp, marked, bidder } = await biddingRoom();
+    await placeBid(bidder, sp, now);
+    expect(await closeAuction(roomId, now + AUCTION_MS)).toBe(true);
+    expect(await salesIn(roomId)).toEqual([expect.objectContaining({ buyerId: bidder, markedId: marked, price: sp })]);
+    expect(await walletOf(roomId, bidder)).toBe(500 - sp);
+    expect(await walletOf(roomId, marked)).toBe(500);
+  });
+
+  test("offers are binding: a bidder who leaves, or is banned, still buys", async () => {
+    for (const gone of ["left", "banned"] as const) {
+      const { roomId, master, now, sp, bidder } = await biddingRoom();
+      await placeBid(bidder, sp + 3, now);
+      if (gone === "left") await leaveRoom(bidder);
+      else expect(await banMember(master, bidder)).toMatchObject({ ok: true });
+
+      expect(await closeAuction(roomId, now + AUCTION_MS)).toBe(true);
+      expect(await salesIn(roomId)).toEqual([expect.objectContaining({ buyerId: bidder, price: sp + 3 })]);
+      expect(await walletOf(roomId, bidder)).toBe(500 - sp - 3);
+    }
+  });
+
+  test("a muted player can bid", async () => {
+    const { roomId, master, now, sp, bidder } = await biddingRoom();
+    expect(await muteMember(master, bidder)).toMatchObject({ ok: true });
+    expect(await placeBid(bidder, sp, now)).toEqual({ ok: true, roomId });
+  });
+
+  test("an offer racing the closer: once the sweep has claimed the auction, it's ended even before the end time", async () => {
+    const { roomId, now, sp, marked, bidder } = await biddingRoom();
+    const endsAt = now + AUCTION_MS;
+    // The sale waits on the room lock after the claim, as if the offer reached Redis in between.
+    const release = await holdRoomLock(roomId);
+    const closing = closeAuction(roomId, endsAt);
+    await vi.waitFor(async () => expect(await redis.hget(auctionKey(roomId), "closing")).toBe("1"));
+    // Its clock read was before the end: only the claim tells it the auction is over.
+    expect(await placeBid(bidder, sp, endsAt - 1)).toEqual({ ok: false, error: "ended" });
+    await release();
+
+    expect(await closing).toBe(true);
+    expect(await salesIn(roomId)).toEqual([expect.objectContaining({ buyerId: marked, price: sp })]);
+  });
+
+  test("an offer meant for an auction that closed meanwhile is ended, never applied to the next one", async () => {
+    const { roomId, master, now, sp, bidder } = await biddingRoom();
+    const hget = redis.hget.bind(redis);
+    // placeBid reads which auction it bids on, then the money. Between the two, this one closes and the next starts.
+    vi.spyOn(redis, "hget").mockImplementationOnce(async (...args: Parameters<typeof redis.hget>) => {
+      const id = await hget(...args);
+      await closeAuction(roomId, now + AUCTION_MS);
+      await startAuction(master, now + AUCTION_MS);
+      return id;
+    });
+    expect(await placeBid(bidder, sp, now + AUCTION_MS + 1)).toEqual({ ok: false, error: "ended" });
+    expect(await running(roomId)).toMatchObject({ offer: null, bidder: null });
+    vi.restoreAllMocks();
   });
 });

@@ -18,6 +18,8 @@ export type Outgoing = {
   error?: ChatSendError | "dropped";
 };
 
+const BID_HELP = "Write /bid and an amount, like /bid 150";
+
 const REASONS = {
   invalid: "Too long: a message can have up to 500 characters.",
   rate_limited: "You're sending too fast. Wait a few seconds, then retry.",
@@ -36,6 +38,7 @@ export function ChatPanel({
   mutedUntil,
   onSend,
   onRetry,
+  onBid,
 }: {
   members: ListedMember[];
   messages: ChatMessage[];
@@ -46,9 +49,13 @@ export function ChatPanel({
   mutedUntil: string | null;
   onSend: (body: string) => void;
   onRetry: (localId: number) => void;
+  // A /bid line goes here, never to the chat. Resolves to the reason it was refused, or null.
+  onBid: (amount: number) => Promise<string | null>;
 }) {
   const [draft, setDraft] = useState("");
   const [tooLong, setTooLong] = useState(false);
+  // The answer to the last /bid line, shown under the box the way chat errors are.
+  const [bidNote, setBidNote] = useState<string | null>(null);
   const list = useRef<HTMLOListElement>(null);
   const input = useRef<HTMLInputElement>(null);
   // Whether the player is at the bottom. Reading older messages turns it off, so new ones don't pull the list away.
@@ -64,6 +71,16 @@ export function ChatPanel({
     const body = draft.trim();
     if (!body) return;
     // Refused out loud, keeping the text so nothing is lost or cut off silently.
+    // "/bid 150" is an offer, not a message: nobody sees it in the chat. "/bid" alone or with junk only explains itself.
+    if (/^\/bid(\s|$)/i.test(body)) {
+      const m = /^\/bid\s+(\d+)$/i.exec(body);
+      const amount = m ? Number(m[1]) : NaN;
+      setDraft("");
+      if (!Number.isSafeInteger(amount) || amount < 1) return setBidNote(BID_HELP);
+      setBidNote(null);
+      void onBid(amount).then(setBidNote);
+      return;
+    }
     if (body.length > MESSAGE_MAX_LENGTH) return setTooLong(true);
     following.current = true; // your own message always scrolls into view
     onSend(body);
@@ -172,6 +189,7 @@ export function ChatPanel({
             onChange={(e) => {
               setDraft(e.target.value);
               setTooLong(false);
+              setBidNote(null);
             }}
             autoComplete="off"
             aria-invalid={tooLong}
@@ -187,6 +205,10 @@ export function ChatPanel({
             Send
           </button>
         </div>
+        {/* Always mounted, so screen readers announce the answer when it appears. */}
+        <p role="status" className="text-sm font-semibold text-danger">
+          {bidNote}
+        </p>
         {tooLong && (
           <p
             id="chat-error"
