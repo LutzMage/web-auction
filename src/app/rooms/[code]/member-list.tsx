@@ -144,7 +144,7 @@ function Presence({ online }: { online: boolean }) {
     <span className="flex items-center gap-1.5 text-sm font-medium text-ink-soft">
       <span
         aria-hidden="true"
-        className={`size-2.5 rounded-full ${online ? "bg-success" : "border-2 border-ink-soft"}`}
+        className={`size-2.5 shrink-0 rounded-full ${online ? "bg-success" : "border-2 border-ink-soft"}`}
       />
       {online ? "online" : "away"}
     </span>

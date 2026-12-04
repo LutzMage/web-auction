@@ -56,17 +56,17 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 4: Documentation
 
-- [ ] **lead:** README: the new events, `src/server/moderation.ts`, and `room_bans`.
-- [ ] **lead:** Record in the spec and the plan anything the build changed.
-- [ ] **lead:** Set milestone 2 to `Done` in the roadmap once the spec is `Done`.
+- [x] **lead:** README: the new events, `src/server/moderation.ts`, and `room_bans`.
+- [x] **lead:** Record in the spec and the plan anything the build changed.
+- [x] **lead:** Set milestone 2 to `Done` in the roadmap once the spec is `Done`.
 
 ## Phase 5: Quality gates
 
-- [ ] **qa:** `npm run lint`
-- [ ] **qa:** `npx tsc --noEmit`
-- [ ] **qa:** `npm test`
-- [ ] **qa:** `npm run build`
-- [ ] **qa:** `npm run test:e2e -- --workers=2` (with the dev server running and answering)
+- [x] **qa:** `npm run lint`
+- [x] **qa:** `npx tsc --noEmit`
+- [x] **qa:** `npm test`
+- [x] **qa:** `npm run build`
+- [x] **qa:** `npm run test:e2e -- --workers=2` (with the dev server running and answering)
 
 ## Phase 6: Manual acceptance
 
@@ -83,5 +83,5 @@ Only the user checks these. Use three players (Hosty, Ana and Bruno), each in th
 - [x] AC-09: The room master's grace
 - [x] AC-10: A forged ban is refused
 - [x] AC-11: A muted player who becomes room master is unmuted
-- [ ] AC-12: Keyboard only, and 360px wide
-- [ ] **user:** Commit the work. The lead then sets the spec to `Done`.
+- [x] AC-12: Keyboard only, and 360px wide
+- [x] **user:** Commit the work. The lead then sets the spec to `Done`.

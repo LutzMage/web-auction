@@ -2,7 +2,7 @@
 
 | Author | Spec ID | Status | Branch | Last Updated |
 | --- | --- | --- | --- | --- |
-| Camilo C. Pacheco | 002 | In progress | `feature/002-room-master-tools` | 2026-12-04 |
+| Camilo C. Pacheco | 002 | Done | `feature/002-room-master-tools` | 2026-12-04 |
 
 ## Summary
 
@@ -35,7 +35,7 @@ The room master keeps the room in order: they can mute a player for 5 minutes, b
 ### Ban
 
 - Banning a player frees their seat right away, as if they had pressed Leave, and their open tabs leave the room.
-- A banned player can't take a seat in that room again, by code or by link, until the room master unbans them or the room closes.
+- A banned player can't take a seat in that room again, by code or by link, until the room master unbans them or the room closes. Trying the code while banned counts toward the 10 failed join attempts per minute, as a full room does.
 - Unbanning doesn't give the seat back. It only lets the player join again with the code, if a seat is free.
 - Messages a banned player already sent stay in the chat.
 - **Known limit:** guests have no real account, so a banned guest can sign out and come back as a new guest. Bans that stick need a real sign-in, which the roadmap lists under Later.
@@ -86,7 +86,9 @@ New and changed events (in `src/lib/events.ts`):
 | `room:members` | server → room | `{ members, bans }`. Each member gains `mutedUntil` (an ISO time, or null). `bans` lists banned players' ids and names | |
 | `chat:send` | client → server | unchanged | Gains the error `muted`, with the time the mute ends |
 
-- `no_target` means the player acted on doesn't hold a seat in the room (or, for unban, isn't banned). `invalid` covers a bad payload and acting on yourself.
+- `no_target` means the player acted on doesn't hold a seat in the room (or, for unban, isn't banned). A second ban of the same player gets `no_target`, because the first one freed their seat. `invalid` covers a bad payload and acting on yourself.
+- Unmuting a player who isn't muted succeeds and changes nothing.
+- A banned player's tabs get `no_seat` from `room:enter`. The room page learns about the ban when the server renders it.
 - Every action that changes the room broadcasts the new `room:members`, so all pages update at once. The `room:enter` snapshot carries the same `members` and `bans`.
 - A mute ends without an event: each page knows `mutedUntil` and updates itself at that time. The server checks the time on every message, so a page whose clock is a little off can only show the wrong state for a moment. It can't send a message early.
 - Banned players' names reach every page with the member list, but only the room master's page shows them. Everyone in the room saw those names already.
@@ -97,11 +99,11 @@ New and changed events (in `src/lib/events.ts`):
 
 - Each other player's row in the member list has a **Manage** button, which opens a menu: **Mute for 5 minutes** (or **Unmute**), **Make room master**, and **Ban**.
 - **Ban** and **Make room master** ask for confirmation in a dialog that names the player and says what happens:
-  - "Ban Ana? She loses her seat and can't join again until you unban her."
+  - "Ban Ana? Ana loses their seat and can't join again until you unban them." The page can't know a guest's pronouns, so it repeats the name.
   - "Make Ana room master? You'll lose the room master tools."
 - **Mute** acts at once, because it ends by itself and can be undone.
 - A **Banned** section under the member list shows each banned player with an **Unban** button. It's hidden when nobody is banned.
-- If an action is refused, the menu or dialog says why. For example, "You're no longer the room master" or "Ana has already left".
+- If an action is refused, the dialog says why. Mute, Unmute and Unban have no dialog, so their reason appears in the member list's status line, which screen readers announce. For example, "You're no longer the room master", "Ana has already left" or "Ana is no longer banned".
 
 ### Everyone
 
