@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, index, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, check, index, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 export const users = pgTable("users", {
   id: uuid().primaryKey().defaultRandom(),
@@ -49,5 +49,29 @@ export const roomMembers = pgTable(
     uniqueIndex("room_members_seated_user_key").on(t.userId).where(sql`left_at IS NULL`),
     // Seat count and member list: WHERE room_id = $1 AND left_at IS NULL (ORDER BY joined_at).
     index("room_members_seated_room_idx").on(t.roomId, t.joinedAt).where(sql`left_at IS NULL`),
+  ],
+);
+
+export const messages = pgTable(
+  "messages",
+  {
+    // The identity gives every message a total order, so ties in created_at don't matter.
+    // mode "number": safe up to 2^53, far beyond any chat volume, and the page can sort by it.
+    id: bigint({ mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    roomId: uuid()
+      .notNull()
+      .references(() => rooms.id),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id),
+    body: text().notNull(),
+    createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    // Last 50 of a room: WHERE room_id = $1 ORDER BY id DESC LIMIT 50. Grows without limit,
+    // but this stays a short backward index scan per room however many rows the table holds.
+    index("messages_room_id_idx").on(t.roomId, t.id),
+    // The server trims before storing; this keeps empty or oversized bodies out even through a bug.
+    check("messages_body_length", sql`char_length(body) BETWEEN 1 AND 500`),
   ],
 );

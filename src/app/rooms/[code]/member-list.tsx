@@ -1,53 +1,12 @@
-"use client";
-
-import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
 import type { Member } from "@/lib/events";
-import { socket } from "@/lib/socket";
 
-// Seat colors by position. Full class names, so Tailwind can see them.
-const SEAT_BG = ["bg-seat-1", "bg-seat-2", "bg-seat-3", "bg-seat-4", "bg-seat-5", "bg-seat-6"];
+// Seat colors by position. Full class names, so Tailwind can see them. Chat uses the same colors for names.
+export const SEAT_BG = ["bg-seat-1", "bg-seat-2", "bg-seat-3", "bg-seat-4", "bg-seat-5", "bg-seat-6"];
 
 // The server-rendered list doesn't know who is online yet, so `online` is optional until the socket answers.
-type ListedMember = Omit<Member, "online"> & { online?: boolean };
+export type ListedMember = Omit<Member, "online"> & { online?: boolean };
 
-export function MemberList({ live, code, me, initialMembers }: { live: boolean; code: string; me: string; initialMembers: ListedMember[] }) {
-  const router = useRouter();
-  const [members, setMembers] = useState<ListedMember[]>(initialMembers);
-  // True from a lost connection until the fresh snapshot arrives.
-  const [reconnecting, setReconnecting] = useState(false);
-
-  useEffect(() => {
-    if (!live) return;
-    // On every (re)connect the snapshot replaces our state: simpler and safer than replaying missed events.
-    const enter = () =>
-      socket.emit("room:enter", { code }, (reply) => {
-        if (reply.ok) {
-          setMembers(reply.snapshot.members);
-          setReconnecting(false);
-        } else {
-          // no_seat, closed or not_found: the server-rendered page knows how to show each of them.
-          router.refresh();
-        }
-      });
-    const onMembers = ({ members }: { members: Member[] }) => {
-      setMembers(members);
-      // Our seat was freed while we were connected (the grace ran out): let the server render the new state.
-      if (!members.some((m) => m.userId === me)) router.refresh();
-    };
-    const onDisconnect = () => setReconnecting(true);
-
-    socket.on("connect", enter).on("disconnect", onDisconnect).on("room:members", onMembers);
-    if (socket.connected) enter();
-    else socket.connect();
-
-    return () => {
-      socket.off("connect", enter).off("disconnect", onDisconnect).off("room:members", onMembers);
-      // Leaving the page ends presence: the server counts a player online only while a socket is in the room.
-      socket.disconnect();
-    };
-  }, [live, code, me, router]);
-
+export function MemberList({ members, me, reconnecting }: { members: ListedMember[]; me: string; reconnecting: boolean }) {
   return (
     <section className="flex flex-col gap-4 rounded-card bg-surface p-5 shadow-card sm:p-6" aria-labelledby="players-heading">
       <h2 id="players-heading" className="font-display text-lg font-semibold">

@@ -1,7 +1,15 @@
 import type { Socket } from "socket.io";
-import { RoomEnterPayload, type ClientToServerEvents, type EnterReply, type Member, type ServerToClientEvents } from "@/lib/events";
+import {
+  ChatSendPayload,
+  RoomEnterPayload,
+  type ClientToServerEvents,
+  type EnterReply,
+  type Member,
+  type ServerToClientEvents,
+} from "@/lib/events";
 import { normalizeRoomCode } from "@/lib/room-code";
 import { redis } from "@/lib/redis";
+import { lastMessages, sendMessage } from "./chat";
 import { clearGrace, GRACE_KEY, GRACE_MS, startGrace } from "./grace";
 import type { AppServer, SocketData } from "./io";
 import { allSeats, currentSeat, leaveRoom, roomCodeStatus, seatedMembers } from "./rooms";
@@ -44,6 +52,22 @@ export function registerRoomHandlers(io: AppServer): void {
       }
     });
 
+    socket.on("chat:send", async (payload, ack) => {
+      if (typeof ack !== "function") return;
+      try {
+        const parsed = ChatSendPayload.safeParse(payload);
+        if (!parsed.success) return ack({ ok: false, error: "invalid" });
+        const sent = await sendMessage(userId, parsed.data.body);
+        if (!sent.ok) return ack(sent);
+        // Everyone but this socket (the player's other tabs included): it gets the message in the ack, so
+        // its pending copy never shows twice.
+        socket.to(roomChannel(sent.roomId)).emit("chat:message", sent.message);
+        ack({ ok: true, message: sent.message });
+      } catch (err) {
+        console.error("chat:send failed", err);
+      }
+    });
+
     // Socket.IO empties socket.rooms before "disconnect", so note them while it's still disconnecting.
     let rooms: string[] = [];
     socket.on("disconnecting", () => {
@@ -74,14 +98,15 @@ async function enterRoom(io: AppServer, socket: AppSocket, input: string): Promi
   socket.join(channel);
   await clearGrace(seat.roomId, userId);
 
-  const members = await membersWithPresence(io, seat.roomId);
+  // Read after the join: a message stored from here on is either in these 50 or broadcast to this socket.
+  const [members, messages] = await Promise.all([membersWithPresence(io, seat.roomId), lastMessages(seat.roomId)]);
   if (!members.some((m) => m.userId === userId)) {
     // The sweep freed the seat (its deadline had passed) between our seat check and now.
     socket.leave(channel);
     return { ok: false, error: "no_seat" };
   }
   socket.to(channel).emit("room:members", { members });
-  return { ok: true, snapshot: { code: seat.code, members } };
+  return { ok: true, snapshot: { code: seat.code, members, messages } };
 }
 
 async function wentAway(io: AppServer, roomId: string, userId: string) {

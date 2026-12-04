@@ -9,7 +9,7 @@ import { isRoomCode, normalizeRoomCode } from "@/lib/room-code";
 import { leaveRoom } from "@/server/actions/rooms";
 import { currentSeat, getOpenRoom } from "@/server/rooms";
 import { CopyCodeButton } from "./copy-code-button";
-import { MemberList } from "./member-list";
+import { RoomLive } from "./room-live";
 import { JoinRoomForm } from "./join-room-form";
 
 const card = "flex flex-col gap-4 rounded-card bg-surface p-5 shadow-card sm:p-6";
@@ -113,8 +113,8 @@ async function Room({ params }: { params: Promise<{ code: string }> }) {
         </section>
       )}
 
-      {/* Only seated players join the socket room; the server would answer no_seat to anyone else. */}
-      <MemberList live={seated} code={room.code} me={me} initialMembers={room.members} />
+      {/* Only seated players join the socket room (and get a chat); the server would answer no_seat to anyone else. */}
+      <RoomLive live={seated} code={room.code} me={me} initialMembers={room.members} />
     </>
   );
 }

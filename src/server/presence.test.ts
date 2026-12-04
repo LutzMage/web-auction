@@ -5,8 +5,9 @@ import { io as connectClient, type Socket } from "socket.io-client";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { db } from "@/db";
 import { users } from "@/db/schema";
-import type { ClientToServerEvents, EnterReply, Member, ServerToClientEvents } from "@/lib/events";
+import type { ChatMessage, ClientToServerEvents, EnterReply, Member, ServerToClientEvents } from "@/lib/events";
 import { redis } from "@/lib/redis";
+import { sendMessage } from "./chat";
 import { clearGrace, GRACE_KEY, GRACE_MS, startGrace } from "./grace";
 import type { AppServer } from "./io";
 import { freeSeat, registerRoomHandlers, seedGrace, sweepGrace } from "./presence";
@@ -121,6 +122,7 @@ describe("room:enter", () => {
           { userId: master, name: "player", isMaster: true, online: true },
           { userId: others[0], name: "player", isMaster: false, online: false },
         ],
+        messages: [],
       },
     });
     expect(await deadline(roomId, master)).toBeNull();
@@ -150,6 +152,55 @@ describe("room:enter", () => {
     await leaveRoom(master);
     expect(await (await connect(master)).emitWithAck("room:enter", { code })).toEqual({ ok: false, error: "closed" });
     expect(await inSocketRoom(roomId)).toEqual([]);
+  });
+});
+
+describe("chat", () => {
+  test("a message sent by one tab reaches the others in the room, and only the ack reaches the sender", async () => {
+    const { code, master, others } = await newRoom(2);
+    const { client: sender } = await enter(master, code);
+    const { client: reader } = await enterSeenBy(sender, others[0], code);
+    const echoed = vi.fn();
+    sender.on("chat:message", echoed);
+    const received = new Promise<ChatMessage>((resolve) => reader.once("chat:message", resolve));
+
+    const reply = await sender.emitWithAck("chat:send", { body: "  hello  " });
+    expect(reply).toMatchObject({ ok: true, message: { userId: master, name: "player", body: "hello" } });
+    expect(await received).toEqual(reply.ok && reply.message);
+    // The server emits the broadcast before the ack, so the sender would already have it here.
+    expect(echoed).not.toHaveBeenCalled();
+  });
+
+  test("refuses empty, spaces-only, over 500 characters and malformed bodies", async () => {
+    const { code, master } = await newRoom();
+    const { client } = await enter(master, code);
+    const send = (body: unknown) => client.emitWithAck("chat:send", { body } as never);
+    const invalid = { ok: false, error: "invalid" };
+
+    expect(await send("")).toEqual(invalid);
+    expect(await send(" \n\t ")).toEqual(invalid);
+    expect(await send("a".repeat(501))).toEqual(invalid);
+    expect(await send(42)).toEqual(invalid);
+    expect(await send("nul\0byte")).toEqual(invalid);
+    expect(await client.emitWithAck("chat:send", null as never)).toEqual(invalid);
+    expect(await send("a".repeat(500))).toMatchObject({ ok: true, message: { body: "a".repeat(500) } });
+    expect(await send(` ${"b".repeat(500)} `)).toMatchObject({ ok: true }); // the limit counts after trimming
+  });
+
+  test("refuses a player without a seat", async () => {
+    const [stranger] = await newPlayers(1);
+    expect(await (await connect(stranger)).emitWithAck("chat:send", { body: "hi" })).toEqual({ ok: false, error: "no_seat" });
+  });
+
+  test("after 55 messages, entering shows the last 50, oldest first", async () => {
+    const { code, master } = await newRoom();
+    const start = Date.now();
+    // One a second on the rate limiter's clock, so it never refuses one.
+    for (let i = 1; i <= 55; i++) expect((await sendMessage(master, `m${i}`, start + i * 1000)).ok).toBe(true);
+
+    const { reply } = await enter(master, code);
+    if (!reply.ok) throw new Error("enter failed");
+    expect(reply.snapshot.messages.map((m) => m.body)).toEqual(Array.from({ length: 50 }, (_, i) => `m${i + 6}`));
   });
 });
 

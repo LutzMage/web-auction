@@ -56,17 +56,17 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 3: Chat
 
-- [ ] **db:** Add `messages` with the CHECK on body length (1 to 500) and the `(room_id, id)` index. Generate and apply the migration.
-- [ ] **backend:** `chat:send` and `chat:message` in `src/lib/events.ts`.
-- [ ] **backend:** `chat:send` handler: trim, validate, rate-limit (10 per 10 seconds), store, broadcast, reply with the message or `invalid`, `rate_limited` or `no_seat`.
-- [ ] **backend:** Add the last 50 messages to the `room:enter` snapshot.
-- [ ] **backend:** Tests: length limits, rate limit, order, and the 50-message window.
-- [ ] **frontend:** Chat panel: `role="log"` list, own messages styled apart, local HH:MM times, follows new messages unless scrolled up.
-- [ ] **frontend:** Sending: pending, confirmed, or "Not sent" with the reason and a retry button.
-- [ ] **frontend:** Small screens: members above the chat, the message box kept at the bottom, nothing scrolls sideways at 360px.
-- [ ] **frontend:** End-to-end test: two players chat and see the same order.
-- [ ] **qa:** Run the gates.
-- [ ] **user:** Check AC-05, AC-06 and AC-13 by hand.
+- [x] **db:** Add `messages` with the CHECK on body length (1 to 500) and the `(room_id, id)` index. Generate and apply the migration.
+- [x] **backend:** `chat:send` and `chat:message` in `src/lib/events.ts`.
+- [x] **backend:** `chat:send` handler: trim, validate, rate-limit (10 per 10 seconds), store, broadcast, reply with the message or `invalid`, `rate_limited` or `no_seat`.
+- [x] **backend:** Add the last 50 messages to the `room:enter` snapshot.
+- [x] **backend:** Tests: length limits, rate limit, order, and the 50-message window.
+- [x] **frontend:** Chat panel: `role="log"` list, own messages styled apart, local HH:MM times, follows new messages unless scrolled up.
+- [x] **frontend:** Sending: pending, confirmed, or "Not sent" with the reason and a retry button.
+- [x] **frontend:** Small screens: members above the chat, the message box kept at the bottom, nothing scrolls sideways at 360px.
+- [x] **frontend:** End-to-end test: two players chat and see the same order.
+- [x] **qa:** Run the gates.
+- [x] **user:** Check AC-05, AC-06 and AC-13 by hand.
 
 ## Phase 4: Documentation
 
@@ -90,15 +90,15 @@ Only the user checks these. Use two or more browsers, one in a private window.
 - [x] AC-02: Join with a messy code, both see each other online
 - [x] AC-03: Unknown code
 - [x] AC-04: Room full
-- [ ] AC-05: Chat order and length limits
-- [ ] AC-06: Reload keeps the seat and the last 50 messages
+- [x] AC-05: Chat order and length limits
+- [x] AC-06: Reload keeps the seat and the last 50 messages
 - [x] AC-07: Away, and the 2-minute grace
 - [x] AC-08: Leave
 - [x] AC-09: The room closes
 - [x] AC-10: One seat at a time
 - [x] AC-11: Join from the room's URL
 - [x] AC-12: Server restart
-- [ ] AC-13: Chat rate limit
+- [x] AC-13: Chat rate limit
 - [ ] AC-14: Keyboard only, online and away without color
 - [ ] AC-15: 360px wide
 - [ ] **user:** Commit the work. The lead then sets the spec to `Done`.
