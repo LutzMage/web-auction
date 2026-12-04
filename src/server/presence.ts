@@ -13,7 +13,8 @@ import { redis } from "@/lib/redis";
 import { lastMessages, sendMessage } from "./chat";
 import { clearGrace, GRACE_KEY, GRACE_MS, startGrace } from "./grace";
 import type { AppServer, SocketData } from "./io";
-import { transferMaster, type ModerationResult } from "./moderation";
+import { muteMember, transferMaster, unmuteMember, type ModerationResult } from "./moderation";
+import { mutesOf } from "./mute";
 import { allSeats, currentSeat, leaveRoom, roomCodeStatus, seatedMembers } from "./rooms";
 
 type AppSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
@@ -22,11 +23,13 @@ const SWEEP_EVERY_MS = 5_000;
 const roomChannel = (roomId: string) => `room:${roomId}`;
 const userChannel = (userId: string) => `user:${userId}`;
 
+// The one place that builds Member[], for both the room:enter snapshot and room:members.
 // Online means at least one of the player's sockets is in the room's channel: the sockets are the truth.
 async function membersWithPresence(io: AppServer, roomId: string): Promise<Member[]> {
   const [members, sockets] = await Promise.all([seatedMembers(roomId), io.in(roomChannel(roomId)).fetchSockets()]);
   const online = new Set(sockets.map((s) => s.data.user.id));
-  return members.map((m) => ({ ...m, online: online.has(m.userId) }));
+  const mutes = await mutesOf(roomId, members.map((m) => m.userId));
+  return members.map((m, i) => ({ ...m, online: online.has(m.userId), mutedUntil: mutes[i] }));
 }
 
 async function isOnline(io: AppServer, roomId: string, userId: string) {
@@ -72,7 +75,10 @@ export function registerRoomHandlers(io: AppServer): void {
 
     // The room master tools share one shape: { userId } in, a rule that checks everything from the
     // database, and on success the new member list for the whole room. A refusal reaches only the caller.
-    const onTargetEvent = (event: "room:transfer", rule: (callerId: string, targetId: string) => Promise<ModerationResult>) =>
+    const onTargetEvent = (
+      event: "room:transfer" | "room:mute" | "room:unmute",
+      rule: (callerId: string, targetId: string) => Promise<ModerationResult>,
+    ) =>
       socket.on(event, async (payload, ack) => {
         if (typeof ack !== "function") return;
         try {
@@ -87,6 +93,8 @@ export function registerRoomHandlers(io: AppServer): void {
         }
       });
     onTargetEvent("room:transfer", transferMaster);
+    onTargetEvent("room:mute", muteMember); // called with two arguments: the mute starts on the server's clock
+    onTargetEvent("room:unmute", unmuteMember);
 
     // Socket.IO empties socket.rooms before "disconnect", so note them while it's still disconnecting.
     let rooms: string[] = [];

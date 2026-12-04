@@ -2,7 +2,9 @@ import { eq, sql } from "drizzle-orm";
 import { describe, expect, test, vi } from "vitest";
 import { db } from "@/db";
 import { rooms, users } from "@/db/schema";
-import { transferMaster } from "./moderation";
+import { redis } from "@/lib/redis";
+import { muteMember, transferMaster, unmuteMember } from "./moderation";
+import { mutesOf, MUTE_MS } from "./mute";
 import { createRoom, getOpenRoom, joinRoom, leaveRoom } from "./rooms";
 
 // Every test signs up its own players, so tests never share rows.
@@ -24,6 +26,7 @@ async function newRoom(seated = 1) {
 }
 
 const masterOf = async (code: string) => (await getOpenRoom(code))?.members.filter((m) => m.isMaster).map((m) => m.userId);
+const iso = (ms: number) => new Date(ms).toISOString();
 
 describe("transferMaster", () => {
   test("hands the role to another seated player", async () => {
@@ -143,6 +146,100 @@ describe("a hand-over racing a leave", () => {
       const seated = (await getOpenRoom(code))!.members;
       expect(seated.filter((m) => m.isMaster)).toHaveLength(1);
       if (!transfer.ok) expect(transfer).toEqual({ ok: false, error: "no_target" });
+    }
+  });
+});
+
+describe("muteMember and unmuteMember", () => {
+  test("mute a seated player for 5 minutes, with the key expiring then, and unmute them", async () => {
+    const { roomId, master, others } = await newRoom(3);
+    const now = Date.now();
+    expect(await muteMember(master, others[0], now)).toEqual({ ok: true, roomId });
+    expect(await mutesOf(roomId, [master, others[0], others[1]], now)).toEqual([null, iso(now + MUTE_MS), null]);
+    const ttl = await redis.pttl(`mute:${roomId}:${others[0]}`);
+    expect(ttl).toBeGreaterThan(MUTE_MS - 10_000);
+    expect(ttl).toBeLessThanOrEqual(MUTE_MS);
+
+    expect(await unmuteMember(master, others[0])).toEqual({ ok: true, roomId });
+    expect(await mutesOf(roomId, [others[0]], now)).toEqual([null]);
+    expect(await unmuteMember(master, others[0])).toEqual({ ok: true, roomId }); // not muted: nothing to do
+  });
+
+  test("the mute ends at 5 minutes on the clock passed in, and muting again starts a fresh 5 minutes", async () => {
+    const { roomId, master, others } = await newRoom(2);
+    const t = Date.now();
+    await muteMember(master, others[0], t);
+    expect(await mutesOf(roomId, [others[0]], t + MUTE_MS - 1)).toEqual([iso(t + MUTE_MS)]);
+    expect(await mutesOf(roomId, [others[0]], t + MUTE_MS)).toEqual([null]); // the key may outlive it: the time decides
+
+    await muteMember(master, others[0], t + 60_000);
+    expect(await mutesOf(roomId, [others[0]], t + MUTE_MS)).toEqual([iso(t + 60_000 + MUTE_MS)]);
+  });
+
+  test("the mute survives leaving and joining again", async () => {
+    const { code, roomId, master, others } = await newRoom(2);
+    const now = Date.now();
+    await muteMember(master, others[0], now);
+    await leaveRoom(others[0]);
+    await joinRoom(others[0], code);
+    expect(await mutesOf(roomId, [others[0]], now)).toEqual([iso(now + MUTE_MS)]);
+  });
+
+  test("a non-master's mute or unmute is not_master and changes nothing", async () => {
+    const { roomId, master, others } = await newRoom(3);
+    const now = Date.now();
+    await muteMember(master, others[1], now);
+    const notMaster = { ok: false, error: "not_master" };
+
+    expect(await muteMember(others[0], master, now)).toEqual(notMaster);
+    expect(await muteMember(others[0], others[1], now + 60_000)).toEqual(notMaster);
+    expect(await muteMember(others[0], others[0], now)).toEqual(notMaster);
+    expect(await unmuteMember(others[0], others[1])).toEqual(notMaster);
+    expect(await mutesOf(roomId, [master, others[0], others[1]], now)).toEqual([null, null, iso(now + MUTE_MS)]);
+  });
+
+  test("muting yourself is invalid, and a target without a seat is no_target", async () => {
+    const { roomId, master, others } = await newRoom(2);
+    const [stranger] = await newPlayers(1);
+    await leaveRoom(others[0]);
+
+    expect(await muteMember(master, master)).toEqual({ ok: false, error: "invalid" });
+    expect(await unmuteMember(master, master)).toEqual({ ok: false, error: "invalid" });
+    expect(await muteMember(master, stranger)).toEqual({ ok: false, error: "no_target" });
+    expect(await muteMember(master, others[0])).toEqual({ ok: false, error: "no_target" });
+    expect(await mutesOf(roomId, [master, others[0]])).toEqual([null, null]);
+  });
+});
+
+describe("a muted player who becomes room master is unmuted", () => {
+  test("by a hand-over, and only them", async () => {
+    const { code, roomId, master, others } = await newRoom(3);
+    const now = Date.now();
+    await muteMember(master, others[0], now);
+    await muteMember(master, others[1], now);
+
+    await transferMaster(master, others[0]);
+    expect(await masterOf(code)).toEqual([others[0]]);
+    expect(await mutesOf(roomId, others, now)).toEqual([null, iso(now + MUTE_MS)]);
+  });
+
+  test("when the room master's seat frees and the role passes to them", async () => {
+    const { code, roomId, master, others } = await newRoom(3);
+    const now = Date.now();
+    await muteMember(master, others[0], now);
+    await muteMember(master, others[1], now);
+
+    await leaveRoom(master);
+    expect(await masterOf(code)).toEqual([others[0]]);
+    expect(await mutesOf(roomId, others, now)).toEqual([null, iso(now + MUTE_MS)]);
+  });
+
+  test("a mute and a hand-over to the same player at the same moment never leave a muted master", async () => {
+    for (let i = 0; i < 5; i++) {
+      const { code, roomId, master, others } = await newRoom(2);
+      await Promise.all([muteMember(master, others[0]), transferMaster(master, others[0])]);
+      expect(await masterOf(code)).toEqual([others[0]]);
+      expect(await mutesOf(roomId, [others[0]])).toEqual([null]);
     }
   });
 });

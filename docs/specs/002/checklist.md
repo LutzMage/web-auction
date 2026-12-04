@@ -23,20 +23,20 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 - [x] **frontend:** "You're now the room master" in a polite live region.
 - [x] **frontend:** End-to-end test: hand over the role, and both pages update without a reload.
 - [x] **qa:** Run the gates.
-- [ ] **user:** Check AC-01 (hand-over tool), AC-07, AC-08 and AC-09 by hand, and approve moving to phase 2.
+- [x] **user:** Check AC-01 (hand-over tool), AC-07, AC-08 and AC-09 by hand, and approve moving to phase 2.
 
 ## Phase 2: Mute
 
-- [ ] **backend:** `room:mute` and `room:unmute` in the contract, `mutedUntil` on each member, and the `muted` error on `chat:send`.
-- [ ] **backend:** Mute keys in Redis with an expiry at the end time; muting again starts a fresh 5 minutes.
-- [ ] **backend:** `chat:send` checks the mute before the rate limit.
-- [ ] **backend:** Handing over and the automatic handover clear the new room master's mute.
-- [ ] **backend:** Tests: mute and unmute, the 5 minutes with the clock passed in, muted messages refused and not counted, the mute survives a rejoin, forged mute, a muted player becoming room master.
-- [ ] **frontend:** **Mute for 5 minutes** and **Unmute** in the Manage menu.
-- [ ] **frontend:** **Muted until HH:MM** tag on the player's row, as text.
-- [ ] **frontend:** The muted player's message box says "You're muted until HH:MM" and comes back by itself; a message on its way shows "Not sent" with "You're muted".
-- [ ] **frontend:** End-to-end test: mute shows on both pages, and unmute brings the message box back.
-- [ ] **qa:** Run the gates.
+- [x] **backend:** `room:mute` and `room:unmute` in the contract, `mutedUntil` on each member, and the `muted` error on `chat:send`.
+- [x] **backend:** Mute keys in Redis with an expiry at the end time; muting again starts a fresh 5 minutes.
+- [x] **backend:** `chat:send` checks the mute before the rate limit.
+- [x] **backend:** Handing over and the automatic handover clear the new room master's mute.
+- [x] **backend:** Tests: mute and unmute, the 5 minutes with the clock passed in, muted messages refused and not counted, the mute survives a rejoin, forged mute, a muted player becoming room master.
+- [x] **frontend:** **Mute for 5 minutes** and **Unmute** in the Manage menu.
+- [x] **frontend:** **Muted until HH:MM** tag on the player's row, as text.
+- [x] **frontend:** The muted player's message box says "You're muted until HH:MM" and comes back by itself; a message on its way shows "Not sent" with "You're muted".
+- [x] **frontend:** End-to-end test: mute shows on both pages, and unmute brings the message box back.
+- [x] **qa:** Run the gates.
 - [ ] **user:** Check AC-02, AC-03, AC-04 and AC-11 by hand, and approve moving to phase 3.
 
 ## Phase 3: Ban
@@ -72,16 +72,16 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 Only the user checks these. Use three players (Hosty, Ana and Bruno), each in their own browser or private window.
 
-- [ ] AC-01: Only the room master sees the tools
-- [ ] AC-02: Mute
+- [x] AC-01: Only the room master sees the tools
+- [x] AC-02: Mute
 - [ ] AC-03: The mute ends after 5 minutes, or earlier with Unmute
-- [ ] AC-04: The mute survives leaving and rejoining
+- [x] AC-04: The mute survives leaving and rejoining
 - [ ] AC-05: Ban
 - [ ] AC-06: Unban
-- [ ] AC-07: Hand over the role
-- [ ] AC-08: The room master leaves
-- [ ] AC-09: The room master's grace
+- [x] AC-07: Hand over the role
+- [x] AC-08: The room master leaves
+- [x] AC-09: The room master's grace
 - [ ] AC-10: A forged ban is refused
-- [ ] AC-11: A muted player who becomes room master is unmuted
+- [x] AC-11: A muted player who becomes room master is unmuted
 - [ ] AC-12: Keyboard only, and 360px wide
 - [ ] **user:** Commit the work. The lead then sets the spec to `Done`.

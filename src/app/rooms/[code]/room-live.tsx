@@ -5,7 +5,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatMessage, Member, ModerationReply } from "@/lib/events";
 import { socket } from "@/lib/socket";
 import { ChatPanel, type Outgoing } from "./chat-panel";
-import { MemberList, type ListedMember } from "./member-list";
+import { useClockAt, isMuted } from "./clock";
+import { MemberList, type ListedMember, type ModerationEvent } from "./member-list";
 
 // Newest last, in the server's order (id), one copy per id. Arrival order and duplicates don't matter.
 const merge = (list: ChatMessage[], m: ChatMessage) =>
@@ -50,10 +51,15 @@ export function RoomLive({
     setPromoted(isMaster);
   }
 
-  const transfer = useCallback(
-    (userId: string) => new Promise<ModerationReply>((resolve) => socket.emit("room:transfer", { userId }, resolve)),
+  const moderate = useCallback(
+    (event: ModerationEvent, userId: string) =>
+      new Promise<ModerationReply>((resolve) => socket.emit(event, { userId }, resolve)),
     [],
   );
+
+  // Re-renders once when the next mute ends, so tags and the message box come back by themselves.
+  const now = useClockAt(members.map((m) => m.mutedUntil));
+  const myMute = members.find((m) => m.userId === me)?.mutedUntil;
 
   const updateOutbox = useCallback((fn: (box: Outgoing[]) => Outgoing[]) => {
     outboxRef.current = fn(outboxRef.current);
@@ -178,7 +184,8 @@ export function RoomLive({
         me={me}
         reconnecting={reconnecting}
         notice={promoted ? "You're now the room master" : undefined}
-        onTransfer={transfer}
+        now={now}
+        onModerate={moderate}
       />
       {/* Only seated players join the socket room, so only they get a chat. */}
       {live && (
@@ -188,6 +195,7 @@ export function RoomLive({
           outbox={outbox}
           me={me}
           reconnecting={reconnecting}
+          mutedUntil={isMuted(myMute, now) ? myMute! : null}
           onSend={send}
           onRetry={retry}
         />

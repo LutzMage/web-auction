@@ -45,6 +45,9 @@ test.describe("room master tools", () => {
     await manage.focus();
     await host.keyboard.press("Enter");
     await expect(host.getByRole("button", { name: "Make room master" })).toBeVisible();
+    // The menu opens in tab order: Mute for 5 minutes first, then Make room master.
+    await host.keyboard.press("Tab");
+    await expect(host.getByRole("button", { name: "Mute for 5 minutes" })).toBeFocused();
     await host.keyboard.press("Tab");
     await expect(host.getByRole("button", { name: "Make room master" })).toBeFocused();
     await host.keyboard.press("Enter");

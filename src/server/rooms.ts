@@ -4,6 +4,7 @@ import { roomMembers, rooms, users } from "@/db/schema";
 import { isRoomCode, normalizeRoomCode } from "@/lib/room-code";
 import { redis } from "@/lib/redis";
 import { clearGrace, startGrace } from "./grace";
+import { clearMute } from "./mute";
 import { generateRoomCode } from "./room-code";
 
 export type RoomView = {
@@ -198,8 +199,12 @@ export async function leaveRoom(userId: string, roomId?: string): Promise<{ room
       .orderBy(asc(roomMembers.joinedAt))
       .limit(1);
     if (heir) {
-      // In this transaction, so the room is never without a seated master while players remain.
-      if (room.masterId === userId) await tx.update(rooms).set({ masterId: heir.userId }).where(eq(rooms.id, seat.roomId));
+      // In this transaction, so the room is never without a seated master while players remain. The mute
+      // goes under the lock too, so a mute by the old master can't land after it (see muteMember).
+      if (room.masterId === userId) {
+        await tx.update(rooms).set({ masterId: heir.userId }).where(eq(rooms.id, seat.roomId));
+        await clearMute(seat.roomId, heir.userId); // a room master can't be muted
+      }
       return { roomId: seat.roomId, closed: false };
     }
 

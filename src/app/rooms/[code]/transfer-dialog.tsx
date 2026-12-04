@@ -4,13 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ModerationError, ModerationReply } from "@/lib/events";
 import { primaryButton, secondaryButton } from "@/components/button-styles";
 import { manageButtonId } from "./manage-menu";
-
-const reason = (error: ModerationError, name: string) =>
-  ({
-    not_master: "You're no longer the room master.",
-    no_target: `${name} has already left.`,
-    invalid: "Something went wrong. Close this and try again.",
-  })[error];
+import { moderationReason } from "./moderation-reason";
 
 // Confirms handing the room master role to `target`. Native <dialog> + showModal(): focus stays inside,
 // Escape closes it, and the page behind is inert.
@@ -65,7 +59,7 @@ export function TransferDialog({
     setError(reply.error);
   };
 
-  const message = target && (gone ? reason("no_target", target.name) : error && reason(error, target.name));
+  const message = target && (gone ? moderationReason("no_target", target.name) : error && moderationReason(error, target.name));
 
   return (
     <dialog

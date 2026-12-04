@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { lastMessages, sendMessage } from "./chat";
+import { clearMute, MUTE_MS, startMute } from "./mute";
 import { createRoom, currentSeat } from "./rooms";
 
 // Wrapped so the race test can make every send reach the rate limiter in the same tick.
@@ -85,5 +86,30 @@ describe("the chat rate limit", () => {
     expect(accepted(results)).toBe(10);
     expect(results.filter((r) => !r.ok)).toEqual(Array(10).fill({ ok: false, error: "rate_limited" }));
     expect(await lastMessages(roomId)).toHaveLength(10);
+  });
+});
+
+describe("a muted player", () => {
+  test("has their messages refused with the end time, and the refusals don't count toward the rate limit", async () => {
+    // The chat reads only the mute key, so the player's own room will do.
+    const { userId, roomId } = await seatedPlayer();
+    const start = Date.now();
+    await startMute(roomId, userId, start);
+    const muted = { ok: false, error: "muted", mutedUntil: new Date(start + MUTE_MS).toISOString() };
+    for (let i = 0; i < 10; i++) expect(await sendMessage(userId, `m${i}`, start + i)).toEqual(muted);
+
+    await clearMute(roomId, userId);
+    // 10 more in the same 10 seconds: had the refused ones taken slots, these would be rate limited.
+    for (let i = 10; i < 20; i++) expect((await sendMessage(userId, `m${i}`, start + i)).ok).toBe(true);
+    expect(await sendMessage(userId, "11th", start + 20)).toEqual({ ok: false, error: "rate_limited" });
+    expect((await lastMessages(roomId)).map((m) => m.body)).toEqual(Array.from({ length: 10 }, (_, i) => `m${i + 10}`));
+  });
+
+  test("can send again once the end time has passed", async () => {
+    const { userId, roomId } = await seatedPlayer();
+    const start = Date.now();
+    await startMute(roomId, userId, start);
+    expect(await sendMessage(userId, "early", start + MUTE_MS - 1)).toMatchObject({ ok: false, error: "muted" });
+    expect(await sendMessage(userId, "on time", start + MUTE_MS)).toMatchObject({ ok: true });
   });
 });
