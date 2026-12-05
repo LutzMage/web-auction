@@ -1,5 +1,6 @@
 import type { Socket } from "socket.io";
 import {
+  AuctionBidPayload,
   ChatSendPayload,
   RoomEnterPayload,
   TargetPayload,
@@ -10,6 +11,7 @@ import {
 } from "@/lib/events";
 import { normalizeRoomCode } from "@/lib/room-code";
 import { redis } from "@/lib/redis";
+import { auctionState, closeAuction, overdueAuctions, placeBid, startAuction } from "./auction";
 import { lastMessages, sendMessage } from "./chat";
 import { clearGrace, GRACE_KEY, GRACE_MS, startGrace } from "./grace";
 import type { AppServer, SocketData } from "./io";
@@ -20,6 +22,8 @@ import { allSeats, bannedPlayers, currentSeat, leaveRoom, roomCodeStatus, seated
 type AppSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
 
 const SWEEP_EVERY_MS = 5_000;
+// Offers are refused by the end time, not by this sweep, so it only delays the "Sold" message.
+const AUCTION_SWEEP_EVERY_MS = 250;
 const roomChannel = (roomId: string) => `room:${roomId}`;
 const userChannel = (userId: string) => `user:${userId}`;
 
@@ -42,6 +46,11 @@ async function isOnline(io: AppServer, roomId: string, userId: string) {
 
 export async function broadcastMembers(io: AppServer, roomId: string): Promise<void> {
   io.to(roomChannel(roomId)).emit("room:members", await roomPeople(io, roomId));
+}
+
+// serverNow is stamped here, as the state is sent, so pages measure their clock against a fresh time.
+async function broadcastAuction(io: AppServer, roomId: string): Promise<void> {
+  io.to(roomChannel(roomId)).emit("auction:state", await auctionState(roomId));
 }
 
 /** Tells the room a seat freed, then takes that player's tabs out of the room. */
@@ -111,6 +120,34 @@ export function registerRoomHandlers(io: AppServer): void {
     onTargetEvent("room:ban", banMember, (roomId, targetId) => seatFreed(io, targetId, roomId));
     onTargetEvent("room:unban", unbanMember);
 
+    socket.on("auction:start", async (ack) => {
+      if (typeof ack !== "function") return;
+      try {
+        const started = await startAuction(userId); // on the server's clock
+        if (!started.ok) return ack(started);
+        await broadcastAuction(io, started.roomId);
+        ack({ ok: true });
+      } catch (err) {
+        console.error("auction:start failed", err);
+      }
+    });
+
+    // Mute doesn't apply: an offer isn't a chat message (spec 003).
+    socket.on("auction:bid", async (payload, ack) => {
+      if (typeof ack !== "function") return;
+      try {
+        const parsed = AuctionBidPayload.safeParse(payload);
+        if (!parsed.success) return ack({ ok: false, error: "invalid" });
+        // Timed here, when the offer reaches the server: its clock decides, never the page's.
+        const bid = await placeBid(userId, parsed.data.amount, Date.now());
+        if (!bid.ok) return ack(bid);
+        await broadcastAuction(io, bid.roomId);
+        ack({ ok: true });
+      } catch (err) {
+        console.error("auction:bid failed", err);
+      }
+    });
+
     // Socket.IO empties socket.rooms before "disconnect", so note them while it's still disconnecting.
     let rooms: string[] = [];
     socket.on("disconnecting", () => {
@@ -141,15 +178,19 @@ async function enterRoom(io: AppServer, socket: AppSocket, input: string): Promi
   socket.join(channel);
   await clearGrace(seat.roomId, userId);
 
-  // Read after the join: a message stored from here on is either in these 50 or broadcast to this socket.
-  const [people, messages] = await Promise.all([roomPeople(io, seat.roomId), lastMessages(seat.roomId)]);
+  // Read after the join: a message, start or sale from here on is either in this read or broadcast to this socket.
+  const [people, messages, auction] = await Promise.all([
+    roomPeople(io, seat.roomId),
+    lastMessages(seat.roomId),
+    auctionState(seat.roomId),
+  ]);
   if (!people.members.some((m) => m.userId === userId)) {
     // The sweep (or a ban) freed the seat between our seat check and now.
     socket.leave(channel);
     return { ok: false, error: "no_seat" };
   }
   socket.to(channel).emit("room:members", people);
-  return { ok: true, snapshot: { code: seat.code, ...people, messages } };
+  return { ok: true, snapshot: { code: seat.code, ...people, messages, auction } };
 }
 
 async function wentAway(io: AppServer, roomId: string, userId: string) {
@@ -201,4 +242,33 @@ export async function seedGrace(now = Date.now()): Promise<void> {
 
 export function startGraceSweep(io: AppServer): void {
   setInterval(() => sweepGrace(io).catch((err) => console.error("grace sweep failed", err)), SWEEP_EVERY_MS);
+}
+
+/**
+ * Closes every auction whose countdown ended by `now`, then tells each room the sale and the new money and
+ * items. Stands in for a timer per auction: nothing to re-arm on an offer, and after a restart the first
+ * pass closes whatever ended while the server was down.
+ */
+export async function sweepAuctions(io: AppServer, now = Date.now()): Promise<void> {
+  for (const roomId of await overdueAuctions(now)) {
+    try {
+      if (!(await closeAuction(roomId, now))) continue;
+      await Promise.all([broadcastAuction(io, roomId), broadcastMembers(io, roomId)]);
+    } catch (err) {
+      // The auction stays in Redis, so the next pass tries again.
+      console.error("auction sweep failed", roomId, err);
+    }
+  }
+}
+
+export function startAuctionSweep(io: AppServer): void {
+  // One pass at a time: with a slow database, passes every 250 ms would pile up claiming the same auctions.
+  let busy = false;
+  setInterval(() => {
+    if (busy) return;
+    busy = true;
+    sweepAuctions(io)
+      .catch((err) => console.error("auction sweep failed", err))
+      .finally(() => (busy = false));
+  }, AUCTION_SWEEP_EVERY_MS);
 }

@@ -29,6 +29,20 @@
       "when": 1796374456960,
       "tag": "0003_room_bans",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796404719671,
+      "tag": "0004_auction_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796404994246,
+      "tag": "0005_seed_items",
+      "breakpoints": true
     }
   ]
 }
