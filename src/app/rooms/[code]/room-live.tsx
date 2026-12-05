@@ -8,6 +8,7 @@ import { AuctionPanel, gameErrorText } from "./auction-panel";
 import { BID_TIMEOUT, bidReason } from "./bid-reason";
 import { ChatPanel, type Outgoing } from "./chat-panel";
 import { useClockAt, isMuted } from "./clock";
+import { gameOverLine } from "./game-text";
 import { MemberList, type ListedMember, type ModerationEvent } from "./member-list";
 
 // Newest last, in the server's order (id), one copy per id. Arrival order and duplicates don't matter.
@@ -29,6 +30,10 @@ const holdGame = (state: GameState): HeldGame => ({
   state,
   offset: state.status === "running" ? state.serverNow - Date.now() : 0,
 });
+
+// What the bid box needs to know about us. A player who holds no card yet has families: [] (null: not in the game).
+const mineOf = (m: ListedMember | undefined) =>
+  m && { money: m.money, status: m.status, cards: m.families?.reduce((n, f) => n + f.count, 0) ?? 0 };
 
 // Owns the socket for the room page: members and chat share one connection and one snapshot.
 export function RoomLive({
@@ -246,6 +251,8 @@ export function RoomLive({
       if (state.status === "running" && state.breakEndsAt !== null) {
         setBreakAnnouncement(`Next card in ${Math.max(0, Math.round((state.breakEndsAt - state.serverNow) / 1000))} seconds`);
       }
+      // The game over line goes to the second region, so the sale announced just before it isn't replaced.
+      if (state.status === "finished") setBreakAnnouncement(gameOverLine(state.results));
       announceTurn();
     };
     const onMessage = (m: ChatMessage) => setMessages((list) => merge(list, m));
@@ -305,7 +312,7 @@ export function RoomLive({
           auction={auction.state}
           offset={auction.offset}
           me={me}
-          myMoney={members.find((m) => m.userId === me)?.money}
+          mine={mineOf(members.find((m) => m.userId === me))}
           isMaster={isMaster}
           seated={members.length}
           game={game.state}

@@ -4,7 +4,11 @@ import Image from "next/image";
 import { useEffect, useOptimistic, useState, useTransition } from "react";
 import { primaryButton, primaryButtonBig } from "@/components/button-styles";
 
-import type { AuctionState, GameState } from "@/lib/events";
+import type { AuctionState, GameResult, GameState, PlayerStatus } from "@/lib/events";
+import { familiesWithBonus } from "./game-text";
+
+// What the page knows about us in the game, for the bid box. Null money and status: we aren't in it.
+export type Mine = { money: number | null; status: PlayerStatus | null; cards: number } | undefined;
 
 type Running = Extract<AuctionState, { status: "running" }>;
 
@@ -39,7 +43,7 @@ export function AuctionPanel({
   game,
   gameOffset,
   me,
-  myMoney,
+  mine,
   isMaster,
   seated,
   pending,
@@ -55,8 +59,8 @@ export function AuctionPanel({
   game: GameState;
   gameOffset: number;
   me: string;
-  // Our money in the game, for "You can't raise". null: we aren't in it. The server still checks every offer.
-  myMoney: number | null | undefined;
+  // Our place in the game, for the bid box. The server still checks every offer.
+  mine: Mine;
   isMaster: boolean;
   // Players seated, away ones included: the start needs 2.
   seated: number;
@@ -90,7 +94,7 @@ export function AuctionPanel({
             Turn {game.turn} · {game.cardsLeft} {game.cardsLeft === 1 ? "card" : "cards"} left
           </p>
           {auction.status === "running" ? (
-            <RunningAuction auction={auction} offset={offset} me={me} myMoney={myMoney} onBid={onBid} />
+            <RunningAuction auction={auction} offset={offset} me={me} mine={mine} onBid={onBid} />
           ) : (
             <Break
               sale={auction.status === "sold" ? auction : null}
@@ -105,8 +109,11 @@ export function AuctionPanel({
         </>
       ) : (
         <>
-          {/* The results of a finished game come in the next phase. */}
-          <p className="text-ink-soft">No game running.{isMaster ? " Start one when everyone is here." : " The room master starts it."}</p>
+          {game.status === "finished" ? (
+            <Results results={game.results} />
+          ) : (
+            <p className="text-ink-soft">No game running.{isMaster ? " Start one when everyone is here." : " The room master starts it."}</p>
+          )}
           {isMaster && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <button
@@ -177,13 +184,13 @@ function RunningAuction({
   auction,
   offset,
   me,
-  myMoney,
+  mine,
   onBid,
 }: {
   auction: Running;
   offset: number;
   me: string;
-  myMoney: number | null | undefined;
+  mine: Mine;
   onBid: (amount: number) => Promise<string | null>;
 }) {
   const seconds = useSecondsLeft(auction.endsAt, offset);
@@ -203,6 +210,14 @@ function RunningAuction({
       setRefusal(await onBid(amount));
     });
   };
+  const cant =
+    mine?.status === "done"
+      ? `You have ${mine.cards} cards: you're done for this game`
+      : mine?.status === "out"
+        ? "You can't pay for any card left"
+        : mine?.status === "watching" || mine?.money === null
+          ? "You joined during a game. You'll play the next one"
+          : null;
   // The smallest offer: one more than the current one, or the starting price while nobody has offered.
   const smallest = held.offer === null ? item.startingPrice : held.offer + 1;
   const urgent = seconds <= 3;
@@ -255,15 +270,15 @@ function RunningAuction({
           {urgent && <p className="font-display text-lg font-bold text-ink">Hurry, almost over!</p>}
         </div>
         {/* Always mounted, so a refusal is announced when it appears. */}
-        {/* No money in the game: the page doesn't know us in it, so we joined after it began. */}
-        {myMoney === null ? (
-          <p className="rounded-chip bg-lemon p-3 font-semibold text-ink">You joined during a game. You&apos;ll play the next one</p>
+        {/* Each line replaces the bid box: why we can't bid. */}
+        {cant ? (
+          <p className="rounded-chip bg-lemon p-3 font-semibold text-ink">{cant}</p>
         ) : (
         <BidBox
           smallest={smallest}
           highest={held.bidderId === me}
           sending={sending}
-          myMoney={myMoney}
+          myMoney={mine?.money ?? undefined}
           refusal={refusal}
           onBid={bid}
         />
@@ -350,6 +365,35 @@ function BidBox({
       <p role="status" className="text-sm font-semibold text-danger">
         {refusal}
       </p>
+    </div>
+  );
+}
+
+// The last game's ranking. A list, not a table, so it wraps at 360px instead of scrolling sideways.
+function Results({ results }: { results: GameResult[] }) {
+  return (
+    <div className="flex flex-col gap-3">
+      <h3 className="font-display text-xl font-bold">Game over</h3>
+      {results.length === 0 ? (
+        <p className="text-ink-soft">Not enough players were left to rank.</p>
+      ) : (
+        <ol aria-label="Results" className="flex flex-col gap-3">
+          {results.map((r) => (
+            <li key={r.userId} className="flex flex-col gap-1 rounded-2xl bg-surface-soft p-3">
+              <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="font-display text-lg font-bold">{r.place}.</span>
+                <span className="min-w-0 break-words font-semibold">{r.name}</span>
+                {/* The word, not only the color. Players sharing first place all get it. */}
+                {r.place === 1 && <span className="rounded-full bg-lemon px-3 py-1 text-sm font-semibold">Winner</span>}
+                <span className="font-display font-bold text-brand-strong">{r.points} pts</span>
+              </p>
+              <p className="break-words text-sm font-medium text-ink-soft">{familiesWithBonus(r.families)}</p>
+              <p className="text-sm font-medium text-ink-soft">${r.money} left</p>
+              {r.decidedByMoney && <p className="text-sm font-semibold">Tied on points: more money left decided the order.</p>}
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   );
 }

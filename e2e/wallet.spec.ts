@@ -20,7 +20,7 @@ async function join(page: Page, code: string) {
 
 const member = (page: Page, name: string) => page.getByRole("listitem").filter({ hasText: name });
 
-test("rows show no money before a game and $800 and 0 items once it starts, even after a rejoin", async ({ browser, baseURL }) => {
+test("rows show no money before a game and $800 and no cards once it starts, even after a rejoin", async ({ browser, baseURL }) => {
   test.setTimeout(60_000);
   const host = await newPlayer(browser, baseURL, "Hosty");
   const guest = await newPlayer(browser, baseURL, "Guesty");
@@ -34,7 +34,7 @@ test("rows show no money before a game and $800 and 0 items once it starts, even
     for (const name of ["Hosty", "Guesty"]) {
       await expect(member(page, name)).toContainText("online");
       await expect(member(page, name)).not.toContainText("$");
-      await expect(member(page, name)).not.toContainText("item");
+      await expect(member(page, name)).not.toContainText("pts");
     }
   }
 
@@ -46,12 +46,13 @@ test("rows show no money before a game and $800 and 0 items once it starts, even
   await expect(member(host, "Guesty")).toContainText("online");
   await expect(member(host, "Guesty")).not.toContainText("$");
 
-  // Start game: every seated player gets $800 and no items, on both pages.
+  // Start game: every seated player gets $800 and no cards, on both pages.
   await host.getByRole("button", { name: "Start game" }).click();
   for (const page of [host, guest]) {
     for (const name of ["Hosty", "Guesty"]) {
       await expect(member(page, name)).toContainText("$800");
-      await expect(member(page, name)).toContainText("0 items");
+      await expect(member(page, name).getByText(/^0 pts$/)).toBeVisible();
+      await expect(member(page, name).getByText("No cards")).toBeVisible();
     }
   }
 

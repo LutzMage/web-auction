@@ -1,13 +1,15 @@
 import { and, asc, count, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { gamePlayers, games, roomBans, roomMembers, rooms, sales, users } from "@/db/schema";
+import { gamePlayers, games, roomBans, roomMembers, rooms, users } from "@/db/schema";
 import type { Member } from "@/lib/events";
 import { isRoomCode, normalizeRoomCode } from "@/lib/room-code";
 import { redis } from "@/lib/redis";
 import { dropAuction } from "./auction";
+import { activePlayers, gameCards } from "./game";
 import { clearGrace, startGrace } from "./grace";
 import { clearMute } from "./mute";
 import { generateRoomCode } from "./room-code";
+import { CARDS_PER_PLAYER, score } from "./scoring";
 
 export type RoomView = {
   id: string;
@@ -64,25 +66,38 @@ export async function getOpenRoom(input: string): Promise<RoomView | null> {
   return room ? { ...room, members: await seatedMembers(room.id) } : null;
 }
 
-/** Who holds a seat in the room, in seat order, with their money and cards in its running game. */
-export function seatedMembers(roomId: string): Promise<RoomView["members"]> {
-  return db
+/** Who holds a seat in the room, in seat order, with their money, points, cards and status in its running game. */
+export async function seatedMembers(roomId: string): Promise<RoomView["members"]> {
+  const rows = await db
     .select({
       userId: roomMembers.userId,
       name: users.name,
       isMaster: sql<boolean>`${users.id} = ${rooms.masterId}`,
-      // Null with no game running, and for a player who joined during it: they have no row in it.
+      gameId: games.id,
+      // Null for a player watching the game: they joined during it (no row), or were banned from it.
       money: gamePlayers.money,
-      // Cards are the game's sales they bought: the (game_id, item_id) key's prefix serves it.
-      items: sql<number | null>`CASE WHEN ${gamePlayers.userId} IS NULL THEN NULL ELSE (SELECT count(*)::int FROM ${sales} WHERE ${sales.gameId} = ${gamePlayers.gameId} AND ${sales.buyerId} = ${gamePlayers.userId}) END`,
     })
     .from(roomMembers)
     .innerJoin(users, eq(users.id, roomMembers.userId))
     .innerJoin(rooms, eq(rooms.id, roomMembers.roomId))
     .leftJoin(games, and(eq(games.roomId, roomMembers.roomId), eq(games.status, "running")))
-    .leftJoin(gamePlayers, and(eq(gamePlayers.gameId, games.id), eq(gamePlayers.userId, roomMembers.userId)))
+    .leftJoin(
+      gamePlayers,
+      and(eq(gamePlayers.gameId, games.id), eq(gamePlayers.userId, roomMembers.userId), eq(gamePlayers.banned, false)),
+    )
     .where(and(eq(roomMembers.roomId, roomId), isNull(roomMembers.leftAt)))
     .orderBy(asc(roomMembers.joinedAt));
+
+  const gameId = rows[0]?.gameId;
+  const [cards, active] = gameId ? await Promise.all([gameCards(db, gameId), activePlayers(db, gameId)]) : [[], []];
+  return rows.map(({ userId, name, isMaster, money }) => {
+    if (!gameId) return { userId, name, isMaster, money: null, points: null, families: null, status: null };
+    if (money === null) return { userId, name, isMaster, money, points: null, families: null, status: "watching" };
+    const mine = cards.filter((c) => c.buyerId === userId);
+    // Done first: a player with 4 cards isn't active either, whatever their money.
+    const status = mine.length >= CARDS_PER_PLAYER ? "done" : active.some((p) => p.userId === userId) ? "playing" : "out";
+    return { userId, name, isMaster, money, ...score(mine), status };
+  });
 }
 
 /** Players banned from the room, oldest ban first. */

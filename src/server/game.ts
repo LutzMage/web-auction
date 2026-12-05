@@ -1,11 +1,12 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { and, asc, count, desc, eq, isNull, notExists, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, isNotNull, isNull, notExists, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { gamePlayers, games, items, roomMembers, rooms, sales, users } from "@/db/schema";
-import type { GameNextError, GameStartError, GameState } from "@/lib/events";
+import type { GameNextError, GameResult, GameStartError, GameState } from "@/lib/events";
 import { redis } from "@/lib/redis";
 import { AUCTION_MS, auctionKey, openAuction, TURN_STARTS_KEY } from "./auction";
 import type { Tx } from "./rooms";
+import { CARDS_PER_PLAYER, rank, score } from "./scoring";
 
 type Result<E> = { ok: true; roomId: string } | { ok: false; error: E };
 /** started: the turn's auction runs. finished: no turn could start, so the game ended. none: nothing to do. */
@@ -34,6 +35,79 @@ function runningGame(q: Pick<typeof db, "select">, roomId: string) {
     .then(([game]) => game ?? null);
 }
 
+/**
+ * The game's active players, in seat order: in the game, holding a seat, not banned, with fewer than 4 cards, and
+ * with at least the cheapest unsold card's starting price. The one definition of who can play: the mark, offers,
+ * the member list and the end rule all use it.
+ * `after`: seated after `lastMarkedId`'s place: their latest seat's joined_at, kept if they've left since.
+ */
+export function activePlayers(q: Pick<typeof db, "select">, gameId: string, lastMarkedId?: string) {
+  return q
+    .select({
+      userId: gamePlayers.userId,
+      name: users.name,
+      money: gamePlayers.money,
+      after: lastMarkedId
+        ? sql<boolean>`${roomMembers.joinedAt} > (SELECT max(joined_at) FROM room_members WHERE room_id = ${games.roomId} AND user_id = ${lastMarkedId})`
+        : sql<boolean>`false`,
+    })
+    .from(gamePlayers)
+    .innerJoin(games, eq(games.id, gamePlayers.gameId))
+    .innerJoin(
+      roomMembers,
+      and(eq(roomMembers.roomId, games.roomId), eq(roomMembers.userId, gamePlayers.userId), isNull(roomMembers.leftAt)),
+    )
+    .innerJoin(users, eq(users.id, gamePlayers.userId))
+    .where(
+      and(
+        eq(gamePlayers.gameId, gameId),
+        eq(gamePlayers.banned, false),
+        sql`(SELECT count(*) FROM sales s WHERE s.game_id = ${gamePlayers.gameId} AND s.buyer_id = ${gamePlayers.userId}) < ${CARDS_PER_PLAYER}`,
+        // No card left makes the minimum NULL, and nobody active.
+        sql`${gamePlayers.money} >= (SELECT min(i.starting_price) FROM items i WHERE NOT EXISTS (SELECT 1 FROM sales s WHERE s.game_id = ${gamePlayers.gameId} AND s.item_id = i.id))`,
+      ),
+    )
+    .orderBy(asc(roomMembers.joinedAt));
+}
+
+/** Every card sold in the game: who bought it, its family and its points. */
+export function gameCards(q: Pick<typeof db, "select">, gameId: string) {
+  return q
+    .select({ buyerId: sales.buyerId, family: items.family, points: items.points })
+    .from(sales)
+    .innerJoin(items, eq(items.id, sales.itemId))
+    .where(eq(sales.gameId, gameId));
+}
+
+/**
+ * Ends the game with its results: every player not banned gets their points and place, and the game is finished.
+ * The caller holds the room's row lock. Only a running game ends, so a second call writes nothing. True when this
+ * call ended it.
+ */
+export async function endGame(tx: Tx, gameId: string): Promise<boolean> {
+  // First, and guarded: a second end, even a concurrent one (it waits on this row), updates no row and stops here.
+  const [ended] = await tx
+    .update(games)
+    .set({ status: "finished", endedAt: sql`now()` })
+    .where(and(eq(games.id, gameId), eq(games.status, "running")))
+    .returning({ id: games.id });
+  if (!ended) return false;
+
+  const players = await tx
+    .select({ userId: gamePlayers.userId, money: gamePlayers.money })
+    .from(gamePlayers)
+    .where(and(eq(gamePlayers.gameId, gameId), eq(gamePlayers.banned, false)));
+  const cards = await gameCards(tx, gameId);
+  const ranked = rank(players.map((p) => ({ ...p, points: score(cards.filter((c) => c.buyerId === p.userId)).points })));
+  for (const p of ranked) {
+    await tx
+      .update(gamePlayers)
+      .set({ points: p.points, place: p.place })
+      .where(and(eq(gamePlayers.gameId, gameId), eq(gamePlayers.userId, p.userId)));
+  }
+  return true;
+}
+
 /** Starts a game in the caller's room: every seated player joins with $800, and turn 1 starts at once. */
 export function startGame(callerId: string, now = Date.now()): Promise<Result<GameStartError>> {
   return db.transaction(async (tx): Promise<Result<GameStartError>> => {
@@ -57,7 +131,7 @@ export function startGame(callerId: string, now = Date.now()): Promise<Result<Ga
 
 /**
  * Starts the next turn of the room's running game, with the room's row already locked by `tx`: picks a card
- * and marks a player. When no turn can start, the game ends.
+ * and marks a player. With fewer than 2 active players, the game ends instead.
  */
 async function startTurnIn(tx: Tx, roomId: string, now: number): Promise<TurnOutcome> {
   const game = await runningGame(tx, roomId);
@@ -70,37 +144,18 @@ async function startTurnIn(tx: Tx, roomId: string, now: number): Promise<TurnOut
     .where(eq(sales.gameId, game.id))
     .orderBy(desc(sales.soldAt))
     .limit(1);
-  // The game's players who hold a seat, in seat order. A player who joined during the game has no row: they watch.
-  const players = await tx
-    .select({
-      userId: gamePlayers.userId,
-      name: users.name,
-      money: gamePlayers.money,
-      // Seated after the last marked player's place: their latest seat's joined_at, kept if they've left since.
-      after: last
-        ? sql<boolean>`${roomMembers.joinedAt} > (SELECT max(joined_at) FROM room_members WHERE room_id = ${roomId} AND user_id = ${last.markedId})`
-        : sql<boolean>`false`,
-    })
-    .from(gamePlayers)
-    .innerJoin(
-      roomMembers,
-      and(eq(roomMembers.roomId, roomId), eq(roomMembers.userId, gamePlayers.userId), isNull(roomMembers.leftAt)),
-    )
-    .innerJoin(users, eq(users.id, gamePlayers.userId))
-    .where(and(eq(gamePlayers.gameId, game.id), eq(gamePlayers.banned, false)))
-    .orderBy(asc(roomMembers.joinedAt));
+  const players = await activePlayers(tx, game.id, last?.markedId);
+  if (players.length < 2) {
+    await endGame(tx, game.id);
+    return "finished";
+  }
   const unsold = await tx
     .select({ id: items.id, name: items.name, family: items.family, startingPrice: items.startingPrice })
     .from(items)
     .where(notExists(tx.select({ id: sales.id }).from(sales).where(and(eq(sales.gameId, game.id), eq(sales.itemId, items.id)))));
-  const richest = Math.max(0, ...players.map((p) => p.money));
+  // Never empty: every active player can pay the cheapest unsold card.
+  const richest = Math.max(...players.map((p) => p.money));
   const affordable = unsold.filter((i) => i.startingPrice <= richest);
-
-  // shortcut: ends the game, without results, whenever no turn can start; scoring and the end rule replace this.
-  if (players.length < 2 || affordable.length === 0) {
-    await tx.update(games).set({ status: "finished", endedAt: sql`now()` }).where(eq(games.id, game.id));
-    return "finished";
-  }
 
   const item = affordable[randomInt(affordable.length)];
   // Someone can pay: the richest. The first turn marks any of them at random; later ones go in seat order
@@ -181,7 +236,7 @@ export async function gameState(roomId: string, now = Date.now()): Promise<GameS
     .where(eq(games.roomId, roomId))
     .orderBy(desc(games.startedAt))
     .limit(1);
-  if (game?.status === "finished") return { status: "finished", id: game.id, results: [] };
+  if (game?.status === "finished") return { status: "finished", id: game.id, results: await gameResults(game.id) };
   if (game?.status !== "running") return { status: "none" };
 
   const [[counts], turn, breakEnd] = await Promise.all([
@@ -200,4 +255,26 @@ export async function gameState(roomId: string, now = Date.now()): Promise<GameS
     breakEndsAt: turn === null && breakEnd !== null ? Number(breakEnd) : null,
     serverNow: now,
   };
+}
+
+/** The finished game's ranking, by place then name. Banned players have no place: they aren't ranked. */
+async function gameResults(gameId: string): Promise<GameResult[]> {
+  const [players, cards] = await Promise.all([
+    db
+      .select({ userId: gamePlayers.userId, name: users.name, place: gamePlayers.place, points: gamePlayers.points, money: gamePlayers.money })
+      .from(gamePlayers)
+      .innerJoin(users, eq(users.id, gamePlayers.userId))
+      .where(and(eq(gamePlayers.gameId, gameId), isNotNull(gamePlayers.place)))
+      .orderBy(asc(gamePlayers.place), asc(users.name)),
+    gameCards(db, gameId),
+  ]);
+  return players.map((p) => ({
+    userId: p.userId,
+    name: p.name,
+    place: p.place!,
+    points: p.points!,
+    money: p.money,
+    families: score(cards.filter((c) => c.buyerId === p.userId)).families,
+    decidedByMoney: players.some((o) => o.points === p.points && o.place !== p.place),
+  }));
 }

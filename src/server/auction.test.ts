@@ -62,7 +62,7 @@ const unsoldIn = (gameId: string) =>
     .where(sql`${items.id} NOT IN (SELECT item_id FROM sales WHERE game_id = ${gameId})`)
     .orderBy(asc(items.startingPrice), asc(items.id));
 const salesIn = (gameId: string) => db.select().from(sales).where(eq(sales.gameId, gameId));
-const moneyAndItems = async (roomId: string) => (await seatedMembers(roomId)).map((m) => [m.userId, m.money, m.items]);
+const moneyAndCards = async (roomId: string) => (await seatedMembers(roomId)).map((m) => [m.userId, m.money, m.families]);
 
 async function running(roomId: string, now = Date.now()) {
   const state = await auctionState(roomId, now);
@@ -110,13 +110,14 @@ describe("a turn", () => {
 
   test("picks only a card unsold in the game that a seated player can pay", async () => {
     const { roomId, gameId, master, players } = await newGame(2);
+    const [outsider] = await newPlayers(1); // buys the other cards, so the players stay under 4 cards
     const { t } = await finishTurn(roomId);
     const unsold = await unsoldIn(gameId);
     const cheap = unsold[0];
     const dear = unsold.at(-1)!;
     expect(dear.startingPrice).toBeGreaterThan(cheap.startingPrice);
     // Two cards left: the cheapest and the dearest. Nobody can pay the dearest.
-    await sell(gameId, roomId, master, unsold.filter((i) => i !== cheap && i !== dear).map((i) => i.id));
+    await sell(gameId, roomId, outsider, unsold.filter((i) => i !== cheap && i !== dear).map((i) => i.id));
     await setMoney(gameId, players, dear.startingPrice - 1);
 
     await next(master, roomId, t);
@@ -165,14 +166,13 @@ describe("the mark", () => {
 
   test("a marked player who left keeps their place: the next seat after it is marked", async () => {
     const { roomId, gameId, master, players } = await newGame(4);
-    const [, , third, fourth] = players;
-    const others = players.filter((p) => p !== third);
+    const [, second, third, fourth] = players;
     const turn1 = await finishTurn(roomId);
-    // Only the third seat can pay, so turn 2 marks them. Then everyone else has money again.
-    await setMoney(gameId, others, 0);
+    // A later sale that marked the second seat, so turn 2 marks the third.
+    const [item] = await unsoldIn(gameId);
+    await db.insert(sales).values({ id: randomUUID(), gameId, roomId, itemId: item.id, buyerId: second, markedId: second, price: item.startingPrice });
     expect(await next(master, roomId, turn1.t)).toBe(third);
     const turn2 = await finishTurn(roomId);
-    await setMoney(gameId, others, 800);
 
     await leaveRoom(third);
     expect(await next(master, roomId, turn2.t)).toBe(fourth);
@@ -189,7 +189,9 @@ describe("closeAuction", () => {
     expect(await salesIn(gameId)).toEqual([
       expect.objectContaining({ id, gameId, roomId, itemId: item.id, buyerId: marked.userId, markedId: marked.userId, price: item.startingPrice }),
     ]);
-    expect(await moneyAndItems(roomId)).toEqual(players.map((p) => (p === other ? [p, 800, 0] : [p, 800 - item.startingPrice, 1])));
+    expect(await moneyAndCards(roomId)).toEqual(
+      players.map((p) => (p === other ? [p, 800, []] : [p, 800 - item.startingPrice, [{ family: item.family, count: 1, bonus: 0 }]])),
+    );
     // The auction left Redis after the commit, in the same step that started the break.
     expect(await redis.exists(auctionKey(roomId))).toBe(0);
     expect(await redis.zscore(AUCTION_ENDS_KEY, roomId)).toBeNull();
@@ -230,7 +232,7 @@ describe("closeAuction", () => {
     const { endsAt } = await running(roomId);
     const saved = await redis.hgetall(auctionKey(roomId));
     expect(await closeAuction(roomId, endsAt)).toBe(true);
-    const money = await moneyAndItems(roomId);
+    const money = await moneyAndCards(roomId);
 
     // The process died after the sale committed and before the auction left Redis.
     await redis.hset(auctionKey(roomId), saved);
@@ -238,7 +240,7 @@ describe("closeAuction", () => {
     await redis.zrem(TURN_STARTS_KEY, roomId);
     expect(await closeAuction(roomId, endsAt + 5_000)).toBe(true);
     expect(await salesIn(gameId)).toHaveLength(1);
-    expect(await moneyAndItems(roomId)).toEqual(money);
+    expect(await moneyAndCards(roomId)).toEqual(money);
     expect(await redis.exists(auctionKey(roomId))).toBe(0);
     expect(await redis.zscore(AUCTION_ENDS_KEY, roomId)).toBeNull();
     expect(Number(await redis.zscore(TURN_STARTS_KEY, roomId))).toBe(endsAt + 5_000 + BREAK_MS); // and the break is back
@@ -331,13 +333,15 @@ describe("placeBid", () => {
   });
 
   test("refusals come in the spec's order: ended before highest, highest before too_low, too_low before too_much", async () => {
-    const { gameId, now, sp, bidder, other } = await biddingGame();
+    const { roomId, gameId, now, sp, marked, bidder, other } = await biddingGame();
     await placeBid(bidder, sp, now);
     const endsAt = now + AUCTION_MS;
     expect(await placeBid(bidder, sp + 10, endsAt)).toEqual({ ok: false, error: "ended" }); // also the highest
     expect(await placeBid(bidder, sp - 1, now + 1)).toEqual({ ok: false, error: "highest" }); // also too low
-    await setMoney(gameId, [other], 0);
-    expect(await placeBid(other, sp, now + 1)).toMatchObject({ ok: false, error: "too_low" }); // also too much
+    expect(await placeBid(marked, sp + 100, now + 1)).toEqual({ ok: true, roomId });
+    // Still able to pay the cheapest card, so still playing, but not an offer of sp + 50.
+    await setMoney(gameId, [other], (await unsoldIn(gameId))[0].startingPrice);
+    expect(await placeBid(other, sp + 50, now + 2)).toMatchObject({ ok: false, error: "too_low" }); // also too much
   });
 
   test("an offer at exactly the end time is ended, by the clock passed in; a millisecond before is accepted", async () => {

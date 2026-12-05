@@ -2,9 +2,23 @@
 import { z } from "zod";
 
 /**
+ * One family's cards a player holds in a game. `bonus`: what the family adds to their points: 0 for 1 card, then
+ * +20, +50 and +100 for 2, 3 and 4. Lists of these are sorted by most cards first, then family name A to Z.
+ */
+export type FamilyCards = { family: string; count: number; bonus: number };
+/**
+ * A seated player's place in the running game.
+ * - playing: can be marked and can bid.
+ * - done: has 4 cards. Watches the rest of the game.
+ * - out: can't pay the starting price of any unsold card. Permanent: money only goes down.
+ * - watching: not in this game: joined during it, or was banned from it. Plays the next one.
+ */
+export type PlayerStatus = "playing" | "done" | "out" | "watching";
+/**
  * `mutedUntil`: when the player's mute ends (ISO 8601, server time), or null. A mute ends without an event: compare with the clock.
- * `money`: their money in the running game, whole dollars. `items`: how many cards they've bought in it.
- * Both null when no game runs, or for a seated player who isn't in the running game.
+ * In the running game: `money` (whole dollars), `points` (card points plus family bonuses, as they stand now) and
+ * `families` (the cards they've bought). All three null when no game runs, and for a player watching it.
+ * `status`: null only when no game runs.
  */
 export type Member = {
   userId: string;
@@ -13,7 +27,9 @@ export type Member = {
   online: boolean;
   mutedUntil: string | null;
   money: number | null;
-  items: number | null;
+  points: number | null;
+  families: FamilyCards[] | null;
+  status: PlayerStatus | null;
 };
 /** A stored chat message. `id` is the server's order: sort by it, never by arrival. `sentAt` is the server's time, ISO 8601. */
 export type ChatMessage = { id: number; userId: string; name: string; body: string; sentAt: string };
@@ -46,8 +62,22 @@ export type AuctionState =
     }
   | { status: "sold"; id: string; item: AuctionItem; buyer: AuctionPlayer; price: number }
   | { status: "none" };
-/** One player's result in a finished game. Not filled yet: scoring comes next, with cards per family. */
-export type GameResult = { userId: string; name: string; place: number; points: number; money: number };
+/**
+ * One ranked player in a finished game: everyone who played, those who left included; banned players aren't ranked.
+ * `place`: 1 is the winner. More points rank first, and a tie on points goes to more money left. Players tied on
+ * both share the place, and the next place skips (1, 1, 3): several players can have place 1.
+ * `decidedByMoney`: another ranked player has the same points but a different place, so money settled the order
+ * between them. False for a shared place.
+ */
+export type GameResult = {
+  userId: string;
+  name: string;
+  place: number;
+  points: number;
+  money: number;
+  families: FamilyCards[];
+  decidedByMoney: boolean;
+};
 /**
  * The room's game, in game:state and the snapshot. Times are ms since the epoch on the server's clock, as in
  * AuctionState: keep offset = serverNow - Date.now() when it arrives.
@@ -55,7 +85,7 @@ export type GameResult = { userId: string; name: string; place: number; points: 
  * - running: `turn` is the turn being played (1 first), or during a break the one that just ended. `cardsLeft`:
  *   cards not sold in this game, the one up for auction included (34 on turn 1). `breakEndsAt`: during a break,
  *   when the next turn starts by itself; null during a turn.
- * - finished: the room's last game, when none runs. `results`: the ranking, best first; empty for now.
+ * - finished: the room's last game, when none runs. `results`: the ranking, by place, then name A to Z.
  */
 export type GameState =
   | { status: "none" }
@@ -92,7 +122,7 @@ export type GameNextError = "not_master" | "no_break";
 export type GameNextReply = { ok: true } | { ok: false; error: GameNextError };
 /**
  * Checked in this order. invalid: `amount` isn't a positive whole number. no_seat: the bidder holds no seat.
- * not_playing: they aren't playing in the room's game (no game runs, or they joined during it).
+ * not_playing: their status isn't "playing": no game runs, or they're watching, done, out of money or banned.
  * no_auction: none runs in their room (a break). ended: it arrived at or after the end, by the server's clock (or the
  * sale is closing). highest: the bidder already holds the current offer. too_low: below `minimum`. too_much:
  * above the bidder's money.

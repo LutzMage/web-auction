@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { gamePlayers, games, items, roomMembers, rooms, sales, users } from "@/db/schema";
 import type { AuctionBidReply, AuctionState } from "@/lib/events";
 import { redis } from "@/lib/redis";
+import { activePlayers, endGame } from "./game";
 
 export const AUCTION_MS = 10_000;
 export const BREAK_MS = 30_000;
@@ -103,29 +104,23 @@ export async function openAuction(roomId: string, auction: AuctionFields): Promi
  * at `now`. Accepted, it becomes the current offer and the countdown restarts at AUCTION_MS.
  */
 export async function placeBid(userId: string, amount: number, now = Date.now()): Promise<BidResult> {
-  // The seat, and the player's row in the room's running game: none for a player who joined during it.
+  // The seat, and the room's running game.
   const [seat] = await db
-    .select({ roomId: roomMembers.roomId, name: users.name, gameId: gamePlayers.gameId })
+    .select({ roomId: roomMembers.roomId, name: users.name, gameId: games.id })
     .from(roomMembers)
     .innerJoin(users, eq(users.id, roomMembers.userId))
     .leftJoin(games, and(eq(games.roomId, roomMembers.roomId), eq(games.status, "running")))
-    .leftJoin(
-      gamePlayers,
-      and(eq(gamePlayers.gameId, games.id), eq(gamePlayers.userId, roomMembers.userId), eq(gamePlayers.banned, false)),
-    )
     .where(and(eq(roomMembers.userId, userId), isNull(roomMembers.leftAt)));
   if (!seat) return { ok: false, error: "no_seat" };
-  if (!seat.gameId) return { ok: false, error: "not_playing" };
 
-  // Which auction, then the money, in that order. Money only moves when a sale closes, and a sale ends the
-  // auction it belongs to. So if the script still finds this auction running, no sale has happened since the
-  // money was read. Reading the money first could pair the money from before the last sale with the next auction.
+  // Which auction, then the player's place and money, in that order. Money and cards only change when a sale
+  // closes, and a sale ends the auction it belongs to. So if the script still finds this auction running, no sale
+  // has happened since they were read. Reading them first could pair the money from before the last sale with the
+  // next auction.
   const auctionId = await redis.hget(auctionKey(seat.roomId), "id");
+  const player = seat.gameId ? (await activePlayers(db, seat.gameId)).find((p) => p.userId === userId) : undefined;
+  if (!player) return { ok: false, error: "not_playing" }; // watching, done, out of money, banned, or no game
   if (!auctionId) return { ok: false, error: "no_auction" };
-  const [player] = await db
-    .select({ money: gamePlayers.money })
-    .from(gamePlayers)
-    .where(and(eq(gamePlayers.gameId, seat.gameId), eq(gamePlayers.userId, userId)));
 
   const [result, ...extras] = (await redis.eval(
     BID,
@@ -154,9 +149,9 @@ export async function placeBid(userId: string, amount: number, now = Date.now())
 }
 
 /**
- * Closes the room's auction if its countdown ended by `now`: the highest offer buys the card, and the break
- * begins, ending BREAK_MS from `now`. True when the sale is recorded (by this call or an earlier one) and the
- * auction has left Redis.
+ * Closes the room's auction if its countdown ended by `now`: the highest offer buys the card. Then the break
+ * begins, ending BREAK_MS from `now`, or the game ends if fewer than 2 players can still play. True when the sale
+ * is recorded (by this call or an earlier one) and the auction has left Redis.
  */
 export async function closeAuction(roomId: string, now = Date.now()): Promise<boolean> {
   const claimed = (await redis.eval(CLAIM, 2, auctionKey(roomId), AUCTION_ENDS_KEY, now, roomId)) as string[] | null;
@@ -167,10 +162,10 @@ export async function closeAuction(roomId: string, now = Date.now()): Promise<bo
   const buyerId = a.bidderId ?? a.markedId;
   const price = Number(a.offer ?? a.startingPrice);
 
-  const sold = await db.transaction(async (tx) => {
+  const outcome = await db.transaction(async (tx) => {
     // The room's row lock orders the sale against a leave that closes the room: a closed room sells nothing.
     const [room] = await tx.select({ closedAt: rooms.closedAt }).from(rooms).where(eq(rooms.id, roomId)).for("update");
-    if (room.closedAt) return false;
+    if (room.closedAt) return "closed";
     // The auction's id is the key, so a repeat (a crash after the commit, two sweeps) inserts nothing.
     const [sale] = await tx
       .insert(sales)
@@ -184,11 +179,19 @@ export async function closeAuction(roomId: string, now = Date.now()): Promise<bo
         .set({ money: sql`${gamePlayers.money} - ${price}` })
         .where(and(eq(gamePlayers.gameId, a.gameId), eq(gamePlayers.userId, buyerId)));
     }
-    return true;
+    // The end rule, in the sale's transaction: a game never ends without its last sale, or sells after it ended.
+    // A repeat close runs it again, and endGame writes nothing the second time.
+    if ((await activePlayers(tx, a.gameId)).length < 2) {
+      await endGame(tx, a.gameId);
+      return "ended";
+    }
+    return "sold";
   });
   // Only after the commit: a crash before this leaves the auction in Redis, and the next sweep closes it again.
-  await redis.eval(DONE, 3, auctionKey(roomId), AUCTION_ENDS_KEY, TURN_STARTS_KEY, roomId, a.id, sold ? now + BREAK_MS : "");
-  return sold;
+  // A break only when the game goes on.
+  const breakEnd = outcome === "sold" ? now + BREAK_MS : "";
+  await redis.eval(DONE, 3, auctionKey(roomId), AUCTION_ENDS_KEY, TURN_STARTS_KEY, roomId, a.id, breakEnd);
+  return outcome !== "closed";
 }
 
 /** Ends the room's auction and break without a sale, for a room that closed: nobody is left to sell to. */

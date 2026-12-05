@@ -137,8 +137,8 @@ describe("room:enter", () => {
       snapshot: {
         code,
         members: [
-          { userId: master, name: "player", isMaster: true, online: true, mutedUntil: null, money: null, items: null },
-          { userId: others[0], name: "player", isMaster: false, online: false, mutedUntil: null, money: null, items: null },
+          { userId: master, name: "player", isMaster: true, online: true, mutedUntil: null, money: null, points: null, families: null, status: null },
+          { userId: others[0], name: "player", isMaster: false, online: false, mutedUntil: null, money: null, points: null, families: null, status: null },
         ],
         bans: [],
         messages: [],
@@ -166,14 +166,14 @@ describe("room:enter", () => {
     await startGame(master);
     const [game] = await db.select({ id: games.id }).from(games).where(eq(games.roomId, roomId));
     await db.update(gamePlayers).set({ money: 460 }).where(and(eq(gamePlayers.gameId, game.id), eq(gamePlayers.userId, others[0])));
-    const [item] = await db.select({ id: items.id }).from(items).limit(1); // seeded by migration 0005
+    const [item] = await db.select().from(items).limit(1); // seeded by migration 0005
     await db
       .insert(sales)
       .values({ id: crypto.randomUUID(), gameId: game.id, roomId, itemId: item.id, buyerId: others[0], markedId: master, price: 40 });
-    const wallets = (members: Member[]) => members.map((m) => [m.userId, m.money, m.items]);
+    const wallets = (members: Member[]) => members.map((m) => [m.userId, m.money, m.points, m.families, m.status]);
     const expected = [
-      [master, 800, 0],
-      [others[0], 460, 1],
+      [master, 800, 0, [], "playing"],
+      [others[0], 460, item.points, [{ family: item.family, count: 1, bonus: 0 }], "playing"],
     ];
 
     const { client: first, reply } = await enter(master, code);
@@ -593,9 +593,9 @@ describe("games", () => {
     expect(auction.serverNow).toBeGreaterThanOrEqual(before);
     expect(auction.endsAt - auction.serverNow).toBeGreaterThan(9_000);
     expect(auction.endsAt - auction.serverNow).toBeLessThanOrEqual(10_000);
-    expect((await people).map((m) => [m.userId, m.money, m.items])).toEqual([
-      [master, 800, 0],
-      [ana, 800, 0],
+    expect((await people).map((m) => [m.userId, m.money, m.points, m.families, m.status])).toEqual([
+      [master, 800, 0, [], "playing"],
+      [ana, 800, 0, [], "playing"],
     ]);
 
     // A tab that enters now gets the same game and auction in its snapshot.
@@ -637,7 +637,7 @@ describe("games", () => {
     expect(game.breakEndsAt - before).toBeGreaterThanOrEqual(30_000);
     expect(game.breakEndsAt - Date.now()).toBeLessThanOrEqual(30_000);
     const buyer = (await members).find((m) => m.userId === auction.marked.userId);
-    expect(buyer).toMatchObject({ money: 800 - auction.item.startingPrice, items: 1 });
+    expect(buyer).toMatchObject({ money: 800 - auction.item.startingPrice, families: [{ family: auction.item.family, count: 1, bonus: 0 }] });
   });
 
   test("a break that ended while the server was down starts its turn on the first sweep", async () => {
@@ -670,6 +670,37 @@ describe("games", () => {
     const [game, auction] = await Promise.all(turn2);
     expect(game).toMatchObject({ status: "running", turn: 2, breakEndsAt: null });
     expect(auction).toMatchObject({ status: "running", offer: null });
+  });
+
+  test("the sale that ends the game sends the room its results, and a tab entering later gets them too", async () => {
+    const { code, roomId, master, ana, tabs } = await gameRoom();
+    const auction = await started(tabs);
+    const [game] = await db.select({ id: games.id }).from(games).where(eq(games.roomId, roomId));
+    // The player who isn't marked can't pay any card: after the forced sale, only one player can play.
+    const other = auction.marked.userId === master ? ana : master;
+    await db.update(gamePlayers).set({ money: 0 }).where(and(eq(gamePlayers.gameId, game.id), eq(gamePlayers.userId, other)));
+    await endTurnInThePast(roomId);
+
+    const ended = [nextPlay(tabs.hosty), nextPlay(tabs.ana)];
+    await sweepGames(io);
+    for (const [state, sold, members] of await Promise.all(ended)) {
+      expect(state).toMatchObject({
+        status: "finished",
+        id: game.id,
+        results: [
+          { userId: auction.marked.userId, place: 1, money: 800 - auction.item.startingPrice, families: [{ family: auction.item.family, count: 1, bonus: 0 }] },
+          { userId: other, place: 2, points: 0, money: 0, families: [] },
+        ],
+      });
+      expect(sold).toMatchObject({ status: "sold", id: auction.id });
+      expect(members.map((m) => m.status)).toEqual([null, null]); // no game runs
+    }
+    expect(await redis.zscore(TURN_STARTS_KEY, roomId)).toBeNull(); // no break after the last sale
+
+    const seen = nextMembers(tabs.ana);
+    const { reply } = await enter(master, code);
+    await seen;
+    expect(reply.ok && reply.snapshot.game).toMatchObject({ status: "finished", id: game.id, results: [{ place: 1 }, { place: 2 }] });
   });
 
   test("auction:bid refuses an amount that isn't a positive whole number", async () => {

@@ -13,6 +13,8 @@ async function newPlayer(browser: Browser, baseURL: string | undefined, name: st
 }
 
 const member = (page: Page, name: string) => page.getByRole("listitem").filter({ hasText: name });
+// The points span alone: spans in a row have no text between them, so "$800" and "0 pts" read as "$8000 pts" together.
+const points = (page: Page, name: string) => member(page, name).getByText(/^\d+ pts$/);
 
 test("AC-01, AC-02, AC-03 and AC-06: the room master starts a game, the marked player buys the first card, and Next card starts turn 2", async ({
   browser,
@@ -65,9 +67,10 @@ test("AC-01, AC-02, AC-03 and AC-06: the room master starts a game, the marked p
   // Money moves once, and the item count goes up by one, on every page.
   for (const page of [host, guest]) {
     await expect(member(page, marked)).toContainText(`$${800 - Number(price)}`);
-    await expect(member(page, marked)).toContainText("1 item");
+    await expect(points(page, marked)).toHaveText(/^[1-9]\d* pts$/);
     await expect(member(page, other)).toContainText("$800");
-    await expect(member(page, other)).toContainText("0 items");
+    await expect(points(page, other)).toHaveText("0 pts");
+    await expect(member(page, other).getByText("No cards")).toBeVisible();
   }
 
   // Next card ends the break at once, by keyboard: turn 2 starts on every page with one card fewer.

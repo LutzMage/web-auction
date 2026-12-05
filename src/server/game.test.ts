@@ -4,9 +4,10 @@ import { describe, expect, test } from "vitest";
 import { db } from "@/db";
 import { gamePlayers, games, items, sales, users } from "@/db/schema";
 import { redis } from "@/lib/redis";
-import { auctionKey, auctionState, BREAK_MS, closeAuction, overdueBreaks, TURN_STARTS_KEY } from "./auction";
-import { gameState, nextTurn, seedBreaks, startGame, startTurnAfterBreak } from "./game";
+import { auctionKey, auctionState, BREAK_MS, closeAuction, dropAuction, overdueBreaks, placeBid, TURN_STARTS_KEY } from "./auction";
+import { endGame, gameState, nextTurn, seedBreaks, startGame, startTurnAfterBreak } from "./game";
 import { createRoom, joinRoom, leaveRoom, seatedMembers } from "./rooms";
+import { score } from "./scoring";
 
 // Every test signs up its own players and rooms. Items are the 34 seeded by migration 0005.
 async function newPlayers(count: number) {
@@ -47,6 +48,28 @@ const setMoney = (gameId: string, userIds: string[], money: number) =>
     .update(gamePlayers)
     .set({ money })
     .where(and(eq(gamePlayers.gameId, gameId), sql`${gamePlayers.userId} IN ${userIds}`));
+const unsoldIn = (gameId: string) =>
+  db
+    .select()
+    .from(items)
+    .where(sql`${items.id} NOT IN (SELECT item_id FROM sales WHERE game_id = ${gameId})`)
+    .orderBy(items.startingPrice, items.id);
+/** Records sales of these cards to the player, as if earlier turns had sold them. */
+const give = (gameId: string, roomId: string, userId: string, itemIds: string[]) =>
+  db.insert(sales).values(itemIds.map((itemId) => ({ id: randomUUID(), gameId, roomId, itemId, buyerId: userId, markedId: userId, price: 1 })));
+const cardsOf = (gameId: string, userId: string) =>
+  db
+    .select({ family: items.family, points: items.points })
+    .from(sales)
+    .innerJoin(items, eq(items.id, sales.itemId))
+    .where(and(eq(sales.gameId, gameId), eq(sales.buyerId, userId)));
+const statuses = async (roomId: string) => (await seatedMembers(roomId)).map((m) => m.status);
+const end = (gameId: string) => db.transaction((tx) => endGame(tx, gameId));
+async function running(roomId: string) {
+  const state = await auctionState(roomId);
+  if (state.status !== "running") throw new Error(`expected a running auction, got ${state.status}`);
+  return state;
+}
 const gameRow = (gameId: string) => db.select().from(games).where(eq(games.id, gameId)).then(([g]) => g);
 const breakOf = (roomId: string) => redis.zscore(TURN_STARTS_KEY, roomId).then((s) => (s === null ? null : Number(s)));
 const auctionOn = async (roomId: string) => (await redis.exists(auctionKey(roomId))) === 1;
@@ -58,7 +81,9 @@ describe("startGame", () => {
 
     const rows = await db.select({ userId: gamePlayers.userId, money: gamePlayers.money }).from(gamePlayers).where(eq(gamePlayers.gameId, gameId));
     expect(rows.map((r) => [r.userId, r.money]).sort()).toEqual(players.map((p) => [p, 800]).sort());
-    expect((await seatedMembers(roomId)).map((m) => [m.userId, m.money, m.items])).toEqual(players.map((p) => [p, 800, 0]));
+    expect((await seatedMembers(roomId)).map((m) => [m.userId, m.money, m.points, m.families, m.status])).toEqual(
+      players.map((p) => [p, 800, 0, [], "playing"]),
+    );
     expect(await auctionState(roomId, now)).toMatchObject({ status: "running", offer: null });
     expect(await gameState(roomId, now)).toEqual({ status: "running", id: gameId, turn: 1, cardsLeft: 34, breakEndsAt: null, serverNow: now });
   });
@@ -92,19 +117,19 @@ describe("startGame", () => {
     }
   });
 
-  test("a card sells once per game, and a new game offers every card again", async () => {
+  test("a second game starts fresh: $800, no cards, 0 points, and every card is up again", async () => {
     const { roomId, gameId, master, players } = await newGame(2);
     const t = await finishTurn(roomId);
-    // Every other card sells too, so no turn can start: the game ends.
-    const unsold = await db.select({ id: items.id }).from(items).where(sql`${items.id} NOT IN (SELECT item_id FROM sales WHERE game_id = ${gameId})`);
-    await db.insert(sales).values(unsold.map((i) => ({ id: randomUUID(), gameId, roomId, itemId: i.id, buyerId: master, markedId: master, price: 1 })));
+    await setMoney(gameId, players, 0); // nobody can pay: the next turn ends the game
     expect(await nextTurn(master, t + 1)).toEqual({ ok: true, roomId });
     expect((await gameRow(gameId)).status).toBe("finished");
 
     const now = Date.now();
     expect(await startGame(master, now)).toEqual({ ok: true, roomId });
     expect(await gameState(roomId, now)).toMatchObject({ status: "running", turn: 1, cardsLeft: 34 });
-    expect((await seatedMembers(roomId)).map((m) => m.money)).toEqual(players.map(() => 800));
+    expect((await seatedMembers(roomId)).map((m) => [m.money, m.points, m.families, m.status])).toEqual(
+      players.map(() => [800, 0, [], "playing"]),
+    );
   });
 });
 
@@ -181,10 +206,126 @@ describe("the break", () => {
   });
 });
 
+describe("who can play", () => {
+  test("a player with 4 cards is done: never marked again, and their offers are not_playing", async () => {
+    const { roomId, gameId, master, players } = await newGame(3);
+    let t = await finishTurn(roomId);
+    const done = players[2];
+    const have = (await cardsOf(gameId, done)).length;
+    await give(gameId, roomId, done, (await unsoldIn(gameId)).slice(0, 4 - have).map((i) => i.id));
+    expect(await statuses(roomId)).toEqual(["playing", "playing", "done"]);
+
+    // The other two play on (at most 3 cards each after these turns), and the done player is never marked.
+    for (let turn = 0; turn < 3; turn++) {
+      expect(await nextTurn(master, t + 1)).toEqual({ ok: true, roomId });
+      const { marked, item } = await running(roomId);
+      expect(marked.userId).not.toBe(done);
+      expect(await placeBid(done, item.startingPrice)).toEqual({ ok: false, error: "not_playing" });
+      t = await finishTurn(roomId);
+    }
+    expect((await cardsOf(gameId, done)).length).toBe(4);
+  });
+
+  test("a player who can't pay any card left is out: never marked, and their offers are not_playing", async () => {
+    const { roomId, gameId, master, players } = await newGame(3);
+    const t = await finishTurn(roomId);
+    const broke = players[2];
+    const cheapest = (await unsoldIn(gameId))[0].startingPrice;
+    await setMoney(gameId, [broke], cheapest); // exactly the cheapest card's price still plays
+    expect((await statuses(roomId))[2]).toBe("playing");
+    await setMoney(gameId, [broke], cheapest - 1);
+    expect(await statuses(roomId)).toEqual(["playing", "playing", "out"]);
+
+    expect(await nextTurn(master, t + 1)).toEqual({ ok: true, roomId });
+    expect((await running(roomId)).marked.userId).not.toBe(broke);
+    expect(await placeBid(broke, cheapest - 1)).toEqual({ ok: false, error: "not_playing" });
+  });
+});
+
+describe("the end", () => {
+  test("the sale that leaves fewer than 2 active players ends the game in its transaction: no break, results saved", async () => {
+    const { roomId, gameId, players } = await newGame(2);
+    const { marked, item, endsAt } = await running(roomId);
+    const other = players.find((p) => p !== marked.userId)!;
+    // The marked player has 3 cards: the forced bid gives them their 4th, and only the other player can still play.
+    await give(gameId, roomId, marked.userId, (await unsoldIn(gameId)).filter((i) => i.id !== item.id).slice(0, 3).map((i) => i.id));
+
+    expect(await closeAuction(roomId, endsAt)).toBe(true);
+    const game = await gameRow(gameId);
+    expect(game.status).toBe("finished");
+    expect(game.endedAt).not.toBeNull();
+    expect(await breakOf(roomId)).toBeNull();
+    expect(await auctionOn(roomId)).toBe(false);
+    expect(await gameState(roomId)).toEqual({
+      status: "finished",
+      id: gameId,
+      results: [
+        { userId: marked.userId, name: marked.name, place: 1, money: 800 - item.startingPrice, ...score(await cardsOf(gameId, marked.userId)), decidedByMoney: false },
+        { userId: other, name: expect.any(String), place: 2, points: 0, money: 800, families: [], decidedByMoney: false },
+      ],
+    });
+    // No game runs: money, points and cards leave the member list.
+    expect((await seatedMembers(roomId)).map((m) => [m.money, m.points, m.families, m.status])).toEqual([
+      [null, null, null, null],
+      [null, null, null, null],
+    ]);
+  });
+
+  test("the ranking: more points first, a tie on points goes to more money, a tie on both shares the place; banned players aren't ranked", async () => {
+    const { roomId, gameId, players } = await newGame(5);
+    await dropAuction(roomId); // no turn runs: the cards below are the whole game
+    const [p1, p2, p3, p4, banned] = players;
+    const all = await db.select().from(items).orderBy(items.id);
+    const [s1, s2, s3] = all.filter((i) => i.points === 80);
+    const [a1, a2] = all.filter((i) => i.points === 60);
+    // One card each, so no family bonus: points are the card's.
+    for (const [userId, item, money] of [[p1, s1, 500], [p2, s2, 400], [p3, a1, 300], [p4, a2, 300], [banned, s3, 800]] as const) {
+      await give(gameId, roomId, userId, [item.id]);
+      await setMoney(gameId, [userId], money);
+    }
+    await db.update(gamePlayers).set({ banned: true }).where(and(eq(gamePlayers.gameId, gameId), eq(gamePlayers.userId, banned)));
+
+    expect(await end(gameId)).toBe(true);
+    const one = (item: typeof s1) => [{ family: item.family, count: 1, bonus: 0 }];
+    expect(await gameState(roomId)).toEqual({
+      status: "finished",
+      id: gameId,
+      results: [
+        { userId: p1, name: "player 1", place: 1, points: 80, money: 500, families: one(s1), decidedByMoney: true },
+        { userId: p2, name: "player 2", place: 2, points: 80, money: 400, families: one(s2), decidedByMoney: true },
+        { userId: p3, name: "player 3", place: 3, points: 60, money: 300, families: one(a1), decidedByMoney: false },
+        { userId: p4, name: "player 4", place: 3, points: 60, money: 300, families: one(a2), decidedByMoney: false },
+      ],
+    });
+    const [bannedRow] = await db.select().from(gamePlayers).where(and(eq(gamePlayers.gameId, gameId), eq(gamePlayers.userId, banned)));
+    expect([bannedRow.points, bannedRow.place]).toEqual([null, null]);
+  });
+
+  test("ending twice writes once, also when both run at the same moment", async () => {
+    const { roomId, gameId, players } = await newGame(2);
+    await dropAuction(roomId);
+    const stored = () => db.select({ userId: gamePlayers.userId, points: gamePlayers.points, place: gamePlayers.place }).from(gamePlayers).where(eq(gamePlayers.gameId, gameId)).orderBy(gamePlayers.userId);
+    expect(await end(gameId)).toBe(true);
+    const [game, results] = [await gameRow(gameId), await stored()];
+    expect(results.every((r) => r.place === 1 && r.points === 0)).toBe(true);
+
+    // A card that would change the ranking if the end ran again.
+    await give(gameId, roomId, players[1], [(await unsoldIn(gameId))[0].id]);
+    expect(await end(gameId)).toBe(false);
+    expect(await gameRow(gameId)).toEqual(game);
+    expect(await stored()).toEqual(results);
+
+    const racing = await newGame(2);
+    await dropAuction(racing.roomId);
+    expect((await Promise.all([end(racing.gameId), end(racing.gameId)])).sort()).toEqual([false, true]);
+  });
+});
+
 describe("when no turn can start", () => {
-  test("nobody can pay a card left: the game finishes, with no results yet", async () => {
+  test("nobody can pay a card left: the game ends, with its results", async () => {
     const { roomId, gameId, master, players } = await newGame(2);
     const t = await finishTurn(roomId);
+    const [buyer] = await db.select({ userId: sales.buyerId }).from(sales).where(eq(sales.gameId, gameId));
     await setMoney(gameId, players, 0);
 
     expect(await nextTurn(master, t + 1)).toEqual({ ok: true, roomId });
@@ -192,11 +333,10 @@ describe("when no turn can start", () => {
     expect(game.status).toBe("finished");
     expect(game.endedAt).not.toBeNull();
     expect(await auctionOn(roomId)).toBe(false);
-    expect(await gameState(roomId)).toEqual({ status: "finished", id: gameId, results: [] });
-    // No game runs: money and cards leave the member list.
-    expect((await seatedMembers(roomId)).map((m) => [m.money, m.items])).toEqual([
-      [null, null],
-      [null, null],
+    const state = await gameState(roomId);
+    expect(state.status === "finished" && state.results.map((r) => [r.userId, r.place])).toEqual([
+      [buyer.userId, 1],
+      [players.find((p) => p !== buyer.userId), 2],
     ]);
   });
 
