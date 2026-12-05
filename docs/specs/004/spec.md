@@ -128,7 +128,7 @@ The auction panel becomes the game panel, above the chat.
   - The last game's results, if there was one.
   - The room master sees **Start game**. With fewer than 2 seated players it's disabled with "Needs 2 players".
 - **During a turn:**
-  - "Turn 3 · 31 cards left" above the auction.
+  - "Turn 3 · 32 cards left" above the auction.
   - The auction as in spec 003.
 - **During the break:**
   - The last sale ("Sold: Tiger Queen to Ana for $160").

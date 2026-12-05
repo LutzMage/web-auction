@@ -14,17 +14,17 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 1: Games and turns
 
-- [ ] **db:** One migration: `items.points`, `games` (one running per room), `game_players`, `sales.game_id` with unique (`game_id`, `item_id`), `room_wallets` dropped, and the old sales and wallets deleted. Apply it.
-- [ ] **backend:** `game:start`, `game:next` and `game:state` in the contract, `game` in the snapshot, and `auction:start` removed.
-- [ ] **backend:** Starting a game: the room lock, the checks and errors, $800 per seated player, and turn 1.
-- [ ] **backend:** Turns: a card unsold in the game, marks across the game, the break in `turn-starts`, the sweep starting turns, and `game:next`.
-- [ ] **backend:** Money, offers and sales from `game_players`. A lost break seeded when the server starts.
-- [ ] **backend:** Tests: start and next errors, $800 each, a card once per game, the break, Next card, two Next cards at once, a break overdue after a restart, a lost break.
-- [ ] **frontend:** The game panel: **Start game** and "Needs 2 players", the turn line, the break countdown, and **Next card** for the room master.
-- [ ] **frontend:** Money on member rows only during a game.
-- [ ] **frontend:** End-to-end test: start a game, a card sells, and Next card starts turn 2 on every page.
-- [ ] **qa:** Run the gates.
-- [ ] **user:** Check AC-01, AC-02 and AC-03 by hand, and approve moving to phase 2.
+- [x] **db:** One migration: `items.points`, `games` (one running per room), `game_players`, `sales.game_id` with unique (`game_id`, `item_id`), `room_wallets` dropped, and the old sales and wallets deleted. Apply it.
+- [x] **backend:** `game:start`, `game:next` and `game:state` in the contract, `game` in the snapshot, and `auction:start` removed.
+- [x] **backend:** Starting a game: the room lock, the checks and errors, $800 per seated player, and turn 1.
+- [x] **backend:** Turns: a card unsold in the game, marks across the game, the break in `turn-starts`, the sweep starting turns, and `game:next`.
+- [x] **backend:** Money, offers and sales from `game_players`. A lost break seeded when the server starts.
+- [x] **backend:** Tests: start and next errors, $800 each, a card once per game, the break, Next card, two Next cards at once, a break overdue after a restart, a lost break.
+- [x] **frontend:** The game panel: **Start game** and "Needs 2 players", the turn line, the break countdown, and **Next card** for the room master.
+- [x] **frontend:** Money on member rows only during a game.
+- [x] **frontend:** End-to-end test: start a game, a card sells, and Next card starts turn 2 on every page.
+- [x] **qa:** Run the gates.
+- [x] **user:** Check AC-01, AC-02 and AC-03 by hand, and approve moving to phase 2.
 
 ## Phase 2: Points and the winner
 
@@ -67,9 +67,9 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 Only the user checks these. Use three players (Hosty, Ana and Bruno), each in their own browser or private window, and a fourth for AC-10.
 
-- [ ] AC-01: Only the room master can start a game
-- [ ] AC-02: Starting a game
-- [ ] AC-03: The break and Next card
+- [x] AC-01: Only the room master can start a game
+- [x] AC-02: Starting a game
+- [x] AC-03: The break and Next card
 - [ ] AC-04: Points and family bonuses
 - [ ] AC-05: Done at 4 cards
 - [ ] AC-06: Out of money

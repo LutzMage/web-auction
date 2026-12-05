@@ -14,7 +14,7 @@ async function newPlayer(browser: Browser, baseURL: string | undefined, name: st
 
 const member = (page: Page, name: string) => page.getByRole("listitem").filter({ hasText: name });
 
-test("AC-01, AC-02 and AC-06: the room master starts an auction, and the marked player buys it when the countdown ends", async ({
+test("AC-01, AC-02, AC-03 and AC-06: the room master starts a game, the marked player buys the first card, and Next card starts turn 2", async ({
   browser,
   baseURL,
 }) => {
@@ -26,26 +26,27 @@ test("AC-01, AC-02 and AC-06: the room master starts an auction, and the marked 
   const code = (await host.getByTestId("room-code").innerText()).trim();
 
   // With one player seated the button is disabled and says why.
-  const start = host.getByRole("button", { name: "Start auction" });
+  const start = host.getByRole("button", { name: "Start game" });
   await expect(start).toBeDisabled();
   await expect(host.getByText("Needs 2 players")).toBeVisible();
   // Only the room master gets the button.
   await guest.getByLabel("Join with a code").fill(code);
   await guest.getByRole("button", { name: "Join", exact: true }).click();
   await expect(guest).toHaveURL(`/rooms/${code}`);
-  await expect(guest.getByRole("button", { name: "Start auction" })).toHaveCount(0);
+  await expect(guest.getByRole("button", { name: "Start game" })).toHaveCount(0);
 
   // By keyboard: focus the button and press Enter.
   await expect(start).toBeEnabled();
   await start.focus();
   await host.keyboard.press("Enter");
 
-  // Every page shows the item, who is marked, "No offers yet" and the countdown.
+  // Every page shows turn 1 with all 34 cards, who is marked, "No offers yet" and the countdown.
   for (const page of [host, guest]) {
+    await expect(page.getByText("Turn 1 · 34 cards left")).toBeVisible();
     await expect(page.getByText(/is marked: if nobody offers, \w+ buys at \$\d+/)).toBeVisible();
     await expect(page.getByText("No offers yet")).toBeVisible();
     await expect(page.getByRole("timer")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Start auction" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Start game" })).toHaveCount(0);
   }
   const line = await host.getByText(/is marked: if nobody offers/).innerText();
   const [, marked, price] = line.match(/^(\w+) is marked: if nobody offers, \w+ buys at \$(\d+)$/)!;
@@ -57,15 +58,26 @@ test("AC-01, AC-02 and AC-06: the room master starts an auction, and the marked 
     await expect(page.getByText(new RegExp(`^Sold: .* to ${marked} for \\$${price}$`))).toBeVisible();
     await expect(page.getByRole("timer")).toHaveCount(0);
   }
-  // The master can start another one.
-  await expect(host.getByRole("button", { name: "Start auction" })).toBeEnabled();
+  // The break: everyone sees the countdown, and only the room master gets Next card.
+  for (const page of [host, guest]) await expect(page.getByText(/^Next card in \d+ s$/)).toBeVisible();
+  await expect(guest.getByRole("button", { name: "Next card" })).toHaveCount(0);
 
   // Money moves once, and the item count goes up by one, on every page.
   for (const page of [host, guest]) {
-    await expect(member(page, marked)).toContainText(`$${500 - Number(price)}`);
+    await expect(member(page, marked)).toContainText(`$${800 - Number(price)}`);
     await expect(member(page, marked)).toContainText("1 item");
-    await expect(member(page, other)).toContainText("$500");
+    await expect(member(page, other)).toContainText("$800");
     await expect(member(page, other)).toContainText("0 items");
+  }
+
+  // Next card ends the break at once, by keyboard: turn 2 starts on every page with one card fewer.
+  const next = host.getByRole("button", { name: "Next card" });
+  await next.focus();
+  await host.keyboard.press("Enter");
+  for (const page of [host, guest]) {
+    await expect(page.getByText("Turn 2 · 33 cards left")).toBeVisible();
+    await expect(page.getByRole("timer")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Next card" })).toHaveCount(0);
   }
 
   for (const p of [host, guest]) await p.context().close();

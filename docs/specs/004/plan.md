@@ -69,7 +69,7 @@ A game starts, and turns follow with breaks until no turn can start. Money belon
     - a break overdue after a restart;
     - a lost break seeded at start.
 - **Frontend developer:**
-  - The game panel: **Start game** with "Needs 2 players"; "Turn 3 · 31 cards left"; the break with "Next card in 23 s" and the room master's **Next card**.
+  - The game panel: **Start game** with "Needs 2 players"; "Turn 3 · 32 cards left"; the break with "Next card in 23 s" and the room master's **Next card**.
   - Member rows show money only during a game.
   - End-to-end test: start a game, the first card sells, and **Next card** starts turn 2 on every page.
 

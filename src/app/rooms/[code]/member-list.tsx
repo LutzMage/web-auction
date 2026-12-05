@@ -82,10 +82,13 @@ export function MemberList({
               {/* One wrapping line, so money and items fall to a second line at 360px instead of squeezing the name. */}
               <span className="flex flex-wrap items-center gap-x-3 text-sm font-medium text-ink-soft">
                 {m.online !== undefined && <Presence online={m.online} />}
-                <span>${m.money}</span>
-                <span>
-                  {m.items} {m.items === 1 ? "item" : "items"}
-                </span>
+                {/* null: no game runs, or the player isn't in it. Show nothing, not "$0". */}
+                {m.money !== null && <span>${m.money}</span>}
+                {m.items !== null && (
+                  <span>
+                    {m.items} {m.items === 1 ? "item" : "items"}
+                  </span>
+                )}
               </span>
             </span>
             {m.isMaster && <span className="rounded-full bg-lemon px-3 py-1 text-sm font-semibold">Room master</span>}

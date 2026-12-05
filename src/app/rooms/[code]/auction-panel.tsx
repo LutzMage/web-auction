@@ -4,19 +4,18 @@ import Image from "next/image";
 import { useEffect, useOptimistic, useState, useTransition } from "react";
 import { primaryButton, primaryButtonBig } from "@/components/button-styles";
 
-import type { AuctionState } from "@/lib/events";
+import type { AuctionState, GameState } from "@/lib/events";
 
 type Running = Extract<AuctionState, { status: "running" }>;
 
-const startReason: Record<string, string> = {
-  not_master: "Only the room master can start an auction.",
-  running: "An auction is already running.",
+const gameReason: Record<string, string> = {
+  not_master: "Only the room master can do that.",
+  running: "A game is already running.",
   too_few_players: "Needs 2 players.",
-  no_items: "No items left.",
-  nobody_can_pay: "Nobody can pay for an item.",
-  failed: "Couldn't start the auction. Try again.",
+  no_break: "The next card is already on its way.",
+  failed: "Couldn't reach the server. Try again.",
 };
-export const startErrorText = (e: string) => startReason[e] ?? startReason.failed;
+export const gameErrorText = (e: string) => gameReason[e] ?? gameReason.failed;
 
 // Whole seconds left, redrawn about 4 times a second. offset = serverNow - Date.now(), measured when the state arrived,
 // so a page with a wrong clock still shows the server's seconds.
@@ -37,74 +36,140 @@ function useSecondsLeft(endsAt: number, offset: number) {
 export function AuctionPanel({
   auction,
   offset,
+  game,
+  gameOffset,
   me,
   myMoney,
   isMaster,
   seated,
-  starting,
-  startError,
+  pending,
+  gameError,
   announcement,
-  onStart,
+  breakAnnouncement,
+  onStartGame,
+  onNext,
   onBid,
 }: {
   auction: AuctionState;
   offset: number;
+  game: GameState;
+  gameOffset: number;
   me: string;
-  // Our money, for "You can't raise". The server still checks it on every offer.
-  myMoney: number | undefined;
+  // Our money in the game, for "You can't raise". null: we aren't in it. The server still checks every offer.
+  myMoney: number | null | undefined;
   isMaster: boolean;
   // Players seated, away ones included: the start needs 2.
   seated: number;
-  starting: boolean;
-  startError: string | null;
-  // A polite announcement for screen readers: the opening and the sale, never the countdown.
+  // Which room master button is waiting for the server.
+  pending: "start" | "next" | null;
+  gameError: string | null;
+  // Polite announcements for screen readers: the turn, offers and the sale; and the break. Never a countdown.
   announcement: string;
-  onStart: () => void;
+  breakAnnouncement: string;
+  onStartGame: () => void;
+  onNext: () => void;
   // Sends an offer. Resolves to the reason it was refused, or null when accepted.
   onBid: (amount: number) => Promise<string | null>;
 }) {
   const needsPlayers = seated < 2;
   return (
-    <section className="flex flex-col gap-4 rounded-card bg-surface p-5 shadow-card sm:p-6" aria-labelledby="auction-heading">
-      <h2 id="auction-heading" className="font-display text-lg font-semibold">
-        Auction
+    <section className="flex flex-col gap-4 rounded-card bg-surface p-5 shadow-card sm:p-6" aria-labelledby="game-heading">
+      <h2 id="game-heading" className="font-display text-lg font-semibold">
+        Game
       </h2>
       {/* Always mounted, so screen readers announce the text when it appears. */}
       <p role="status" className="sr-only">
         {announcement}
       </p>
-      {auction.status === "running" ? (
-        <RunningAuction auction={auction} offset={offset} me={me} myMoney={myMoney} onBid={onBid} />
+      <p role="status" className="sr-only">
+        {breakAnnouncement}
+      </p>
+      {game.status === "running" ? (
+        <>
+          <p className="font-display text-xl font-bold">
+            Turn {game.turn} · {game.cardsLeft} {game.cardsLeft === 1 ? "card" : "cards"} left
+          </p>
+          {auction.status === "running" ? (
+            <RunningAuction auction={auction} offset={offset} me={me} myMoney={myMoney} onBid={onBid} />
+          ) : (
+            <Break
+              sale={auction.status === "sold" ? auction : null}
+              breakEndsAt={game.breakEndsAt}
+              offset={gameOffset}
+              isMaster={isMaster}
+              waiting={pending === "next"}
+              error={gameError}
+              onNext={onNext}
+            />
+          )}
+        </>
       ) : (
         <>
-          {auction.status === "sold" ? (
-            <p className="rounded-panel bg-page p-4 font-semibold">
-              Sold: {auction.item.name} to {auction.buyer.name} for ${auction.price}
-            </p>
-          ) : (
-            <p className="text-ink-soft">No auction yet.{isMaster ? " Start one when everyone is here." : " The room master starts it."}</p>
-          )}
+          {/* The results of a finished game come in the next phase. */}
+          <p className="text-ink-soft">No game running.{isMaster ? " Start one when everyone is here." : " The room master starts it."}</p>
           {isMaster && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <button
                 type="button"
-                onClick={onStart}
-                disabled={needsPlayers || starting}
-                aria-describedby="auction-start-hint"
+                onClick={onStartGame}
+                disabled={needsPlayers || pending === "start"}
+                aria-describedby="game-start-hint"
                 className={`${primaryButtonBig} w-full sm:w-auto`}
               >
-                {starting ? "Starting…" : "Start auction"}
+                {pending === "start" ? "Starting…" : "Start game"}
               </button>
               {/* Both messages sit in one status region so the server's refusal is announced. */}
-              <p id="auction-start-hint" role="status" className="text-sm font-semibold text-ink-soft">
+              <p id="game-start-hint" role="status" className="text-sm font-semibold text-ink-soft">
                 {needsPlayers ? "Needs 2 players" : null}
-                {!needsPlayers && startError ? <span className="text-danger">{startError}</span> : null}
+                {!needsPlayers && gameError ? <span className="text-danger">{gameError}</span> : null}
               </p>
             </div>
           )}
         </>
       )}
     </section>
+  );
+}
+
+// Between turns: the last sale, the seconds until the next card, and Next card for the room master.
+function Break({
+  sale,
+  breakEndsAt,
+  offset,
+  isMaster,
+  waiting,
+  error,
+  onNext,
+}: {
+  sale: Extract<AuctionState, { status: "sold" }> | null;
+  breakEndsAt: number | null;
+  offset: number;
+  isMaster: boolean;
+  waiting: boolean;
+  error: string | null;
+  onNext: () => void;
+}) {
+  // Plain text on purpose: it isn't a live region, so the countdown isn't read out every second.
+  const seconds = useSecondsLeft(breakEndsAt ?? 0, offset);
+  return (
+    <div className="flex flex-col gap-3">
+      {sale && (
+        <p className="rounded-panel bg-page p-4 font-semibold">
+          Sold: {sale.item.name} to {sale.buyer.name} for ${sale.price}
+        </p>
+      )}
+      {breakEndsAt !== null && <p className="font-display text-lg font-semibold">Next card in {seconds} s</p>}
+      {isMaster && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <button type="button" onClick={onNext} disabled={waiting} className={`${primaryButtonBig} w-full sm:w-auto`}>
+            {waiting ? "Starting…" : "Next card"}
+          </button>
+          <p role="status" className="text-sm font-semibold text-danger">
+            {error}
+          </p>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -118,7 +183,7 @@ function RunningAuction({
   auction: Running;
   offset: number;
   me: string;
-  myMoney: number | undefined;
+  myMoney: number | null | undefined;
   onBid: (amount: number) => Promise<string | null>;
 }) {
   const seconds = useSecondsLeft(auction.endsAt, offset);
@@ -190,6 +255,10 @@ function RunningAuction({
           {urgent && <p className="font-display text-lg font-bold text-ink">Hurry, almost over!</p>}
         </div>
         {/* Always mounted, so a refusal is announced when it appears. */}
+        {/* No money in the game: the page doesn't know us in it, so we joined after it began. */}
+        {myMoney === null ? (
+          <p className="rounded-chip bg-lemon p-3 font-semibold text-ink">You joined during a game. You&apos;ll play the next one</p>
+        ) : (
         <BidBox
           smallest={smallest}
           highest={held.bidderId === me}
@@ -198,6 +267,7 @@ function RunningAuction({
           refusal={refusal}
           onBid={bid}
         />
+        )}
       </div>
     </div>
   );

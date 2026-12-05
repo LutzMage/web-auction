@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  boolean,
   check,
   index,
   integer,
@@ -118,27 +119,55 @@ export const items = pgTable(
     name: text().notNull(),
     family: text().notNull(), // no CHECK on the value: more families may come
     startingPrice: integer().notNull(),
+    points: integer().notNull(), // by rarity, like the price: C 20, B 40, A 60, S 80
   },
-  () => [check("items_starting_price_positive", sql`starting_price > 0`)],
+  () => [
+    check("items_starting_price_positive", sql`starting_price > 0`),
+    check("items_points_positive", sql`points > 0`),
+  ],
 );
 
-export const roomWallets = pgTable(
-  "room_wallets",
+export const games = pgTable(
+  "games",
   {
+    id: uuid().primaryKey().defaultRandom(),
     roomId: uuid()
       .notNull()
       .references(() => rooms.id),
+    status: text().notNull(),
+    startedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp({ withTimezone: true }), // null while running
+  },
+  (t) => [
+    // One running game per room: a second start fails here even if two requests race.
+    // Also serves "the room's running game": WHERE room_id = $1 AND status = 'running'.
+    uniqueIndex("games_running_room_key").on(t.roomId).where(sql`status = 'running'`),
+    // The room's last game, running or finished, on every room:enter and game broadcast:
+    // WHERE room_id = $1 ORDER BY started_at DESC LIMIT 1. Games pile up per room without limit.
+    index("games_room_started_idx").on(t.roomId, t.startedAt),
+    check("games_status", sql`status IN ('running', 'finished', 'abandoned')`),
+  ],
+);
+
+export const gamePlayers = pgTable(
+  "game_players",
+  {
+    gameId: uuid()
+      .notNull()
+      .references(() => games.id),
     userId: uuid()
       .notNull()
       .references(() => users.id),
-    money: integer().notNull().default(500),
+    money: integer().notNull().default(800),
+    banned: boolean().notNull().default(false),
+    points: integer(), // final score, written when the game ends
+    place: integer(), // final place, written when the game ends
   },
   (t) => [
-    // One wallet per player and room, created with the first seat. Serves the wallet lookup
-    // (WHERE room_id = $1 AND user_id = $2) and the room's wallets by its room_id prefix.
-    primaryKey({ columns: [t.roomId, t.userId] }),
+    // Serves a player's row (WHERE game_id = $1 AND user_id = $2) and a game's players by its game_id prefix.
+    primaryKey({ columns: [t.gameId, t.userId] }),
     // Stops a bug from spending money the player doesn't have: the sale's UPDATE fails instead.
-    check("room_wallets_money_nonnegative", sql`money >= 0`),
+    check("game_players_money_nonnegative", sql`money >= 0`),
   ],
 );
 
@@ -147,6 +176,9 @@ export const sales = pgTable(
   {
     // The auction's id, given by the server: closing the same auction twice hits this key (ON CONFLICT DO NOTHING).
     id: uuid().primaryKey(),
+    gameId: uuid()
+      .notNull()
+      .references(() => games.id),
     roomId: uuid()
       .notNull()
       .references(() => rooms.id),
@@ -163,10 +195,10 @@ export const sales = pgTable(
     soldAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    // An item sells once per room. Its room_id prefix serves "who owns what" (WHERE room_id = $1)
-    // and "the room's last sale" (WHERE room_id = $1 ORDER BY sold_at DESC LIMIT 1): a room holds
-    // at most one sale per item (34 today), so sorting them needs no index on sold_at.
-    unique("sales_room_item_key").on(t.roomId, t.itemId),
+    // A card sells once per game. Its game_id prefix serves the game's sales, a player's sales in it
+    // (AND buyer_id = $2) and its last sale (ORDER BY sold_at DESC LIMIT 1): a game holds at most one
+    // sale per item (34 today), so filtering and sorting them needs no further index.
+    unique("sales_game_item_key").on(t.gameId, t.itemId),
     check("sales_price_positive", sql`price > 0`),
   ],
 );

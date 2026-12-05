@@ -1,6 +1,6 @@
 import { and, asc, count, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { roomBans, roomMembers, rooms, roomWallets, sales, users } from "@/db/schema";
+import { gamePlayers, games, roomBans, roomMembers, rooms, sales, users } from "@/db/schema";
 import type { Member } from "@/lib/events";
 import { isRoomCode, normalizeRoomCode } from "@/lib/room-code";
 import { redis } from "@/lib/redis";
@@ -49,12 +49,6 @@ function isSeatedViolation(err: unknown) {
   return cause?.code === "23505" && cause.constraint_name === "room_members_seated_user_key";
 }
 
-// $500 (the column's default) on the player's first seat in the room. In the seat's transaction, so no seat
-// exists without a wallet. A rejoin hits the existing row and keeps its money.
-function openWallet(tx: Tx, roomId: string, userId: string) {
-  return tx.insert(roomWallets).values({ roomId, userId }).onConflictDoNothing();
-}
-
 export function currentSeat(userId: string): Promise<{ roomId: string; code: string } | null> {
   return seatOf(userId);
 }
@@ -70,22 +64,23 @@ export async function getOpenRoom(input: string): Promise<RoomView | null> {
   return room ? { ...room, members: await seatedMembers(room.id) } : null;
 }
 
-/** Who holds a seat in the room, in seat order. */
+/** Who holds a seat in the room, in seat order, with their money and cards in its running game. */
 export function seatedMembers(roomId: string): Promise<RoomView["members"]> {
   return db
     .select({
       userId: roomMembers.userId,
       name: users.name,
       isMaster: sql<boolean>`${users.id} = ${rooms.masterId}`,
-      money: roomWallets.money,
-      // A player's items in a room are the sales they bought there. The (room_id, item_id) key's prefix serves it.
-      items: sql<number>`(SELECT count(*)::int FROM ${sales} WHERE ${sales.roomId} = ${roomMembers.roomId} AND ${sales.buyerId} = ${roomMembers.userId})`,
+      // Null with no game running, and for a player who joined during it: they have no row in it.
+      money: gamePlayers.money,
+      // Cards are the game's sales they bought: the (game_id, item_id) key's prefix serves it.
+      items: sql<number | null>`CASE WHEN ${gamePlayers.userId} IS NULL THEN NULL ELSE (SELECT count(*)::int FROM ${sales} WHERE ${sales.gameId} = ${gamePlayers.gameId} AND ${sales.buyerId} = ${gamePlayers.userId}) END`,
     })
     .from(roomMembers)
     .innerJoin(users, eq(users.id, roomMembers.userId))
     .innerJoin(rooms, eq(rooms.id, roomMembers.roomId))
-    // Every seat has a wallet: openWallet runs in the seat's transaction, and migration 0005 backfilled older seats.
-    .innerJoin(roomWallets, and(eq(roomWallets.roomId, roomMembers.roomId), eq(roomWallets.userId, roomMembers.userId)))
+    .leftJoin(games, and(eq(games.roomId, roomMembers.roomId), eq(games.status, "running")))
+    .leftJoin(gamePlayers, and(eq(gamePlayers.gameId, games.id), eq(gamePlayers.userId, roomMembers.userId)))
     .where(and(eq(roomMembers.roomId, roomId), isNull(roomMembers.leftAt)))
     .orderBy(asc(roomMembers.joinedAt));
 }
@@ -143,7 +138,6 @@ export async function createRoom(
           .returning({ id: rooms.id, code: rooms.code });
       }
       await tx.insert(roomMembers).values({ roomId: room.id, userId });
-      await openWallet(tx, room.id, userId);
       return { ok: true, code: room.code, roomId: room.id } as const;
     });
     // A new seat starts with the grace, so a player who never connects doesn't hold it forever.
@@ -193,7 +187,6 @@ async function takeSeat(userId: string, code: string): Promise<JoinResult> {
       if ((await seatedIn(room.id, tx)) >= SEATS) return { ok: false, error: "full" };
 
       await tx.insert(roomMembers).values({ roomId: room.id, userId });
-      await openWallet(tx, room.id, userId);
       newSeat = true;
       return { ok: true, code, roomId: room.id };
     });

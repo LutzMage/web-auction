@@ -2,9 +2,9 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AuctionState, BannedPlayer, ChatMessage, Member, ModerationReply } from "@/lib/events";
+import type { AuctionState, BannedPlayer, ChatMessage, GameState, Member, ModerationReply } from "@/lib/events";
 import { socket } from "@/lib/socket";
-import { AuctionPanel, startErrorText } from "./auction-panel";
+import { AuctionPanel, gameErrorText } from "./auction-panel";
 import { BID_TIMEOUT, bidReason } from "./bid-reason";
 import { ChatPanel, type Outgoing } from "./chat-panel";
 import { useClockAt, isMuted } from "./clock";
@@ -19,6 +19,13 @@ const merge = (list: ChatMessage[], m: ChatMessage) =>
 // The auction as the server last said it, and how far the server's clock is from ours at that moment.
 type Held = { state: AuctionState; offset: number };
 const hold = (state: AuctionState): Held => ({
+  state,
+  offset: state.status === "running" ? state.serverNow - Date.now() : 0,
+});
+
+// The game, the same way: a break's end is counted down with this offset.
+type HeldGame = { state: GameState; offset: number };
+const holdGame = (state: GameState): HeldGame => ({
   state,
   offset: state.status === "running" ? state.serverNow - Date.now() : 0,
 });
@@ -44,10 +51,13 @@ export function RoomLive({
   // Our own messages the server hasn't confirmed. They survive snapshots.
   const [outbox, setOutbox] = useState<Outgoing[]>([]);
   const [auction, setAuction] = useState<Held>({ state: { status: "none" }, offset: 0 });
-  // The opening and the sale, for the polite live region. Never the countdown.
+  const [game, setGame] = useState<HeldGame>({ state: { status: "none" }, offset: 0 });
+  // For the polite live regions: the turn's start, offers and the sale, and the break. Never a countdown.
   const [announcement, setAnnouncement] = useState("");
-  const [starting, setStarting] = useState(false);
-  const [startError, setStartError] = useState<string | null>(null);
+  const [breakAnnouncement, setBreakAnnouncement] = useState("");
+  // Start game and Next card: waiting for the ack, and why the server refused.
+  const [pending, setPending] = useState<"start" | "next" | null>(null);
+  const [gameError, setGameError] = useState<string | null>(null);
   // True from a lost connection until the fresh snapshot arrives.
   const [reconnecting, setReconnecting] = useState(false);
 
@@ -77,11 +87,29 @@ export function RoomLive({
   const now = useClockAt(members.map((m) => m.mutedUntil));
   const myMute = members.find((m) => m.userId === me)?.mutedUntil;
 
-  // The latest auction, for the socket callback below, which must not read a stale one.
+  // The latest auction and game, for socket callbacks that must not read stale ones. Set in the handlers, not in render.
   const auctionRef = useRef(auction);
-  useEffect(() => {
-    auctionRef.current = auction;
-  }, [auction]);
+  const gameRef = useRef(game);
+  // The auction whose turn start was last announced, so each turn is announced once and a snapshot not at all.
+  const announcedStart = useRef<string | null>(null);
+  const applyAuction = useCallback((state: AuctionState) => {
+    auctionRef.current = hold(state);
+    setAuction(auctionRef.current);
+  }, []);
+  const applyGame = useCallback((state: GameState) => {
+    gameRef.current = holdGame(state);
+    setGame(gameRef.current);
+  }, []);
+  // "Turn 4: Wolf Tracker is up at $100. Ana is marked" once both the game and the auction say a turn began.
+  // The two events can arrive in either order, so each handler asks again.
+  const announceTurn = useCallback(() => {
+    const a = auctionRef.current.state;
+    const g = gameRef.current.state;
+    if (a.status !== "running" || a.offer !== null || g.status !== "running" || g.breakEndsAt !== null) return;
+    if (announcedStart.current === a.id) return;
+    announcedStart.current = a.id;
+    setAnnouncement(`Turn ${g.turn}: ${a.item.name} is up at $${a.item.startingPrice}. ${a.marked.name} is marked`);
+  }, []);
 
   // Resolves to the reason the offer was refused, or null when accepted. Like the start, a timeout is safe:
   // an offer that did land and is sent again is refused as too low or highest, never taken twice.
@@ -98,14 +126,24 @@ export function RoomLive({
     [],
   );
 
-  const startAuction = useCallback(() => {
-    setStarting(true);
-    setStartError(null);
-    // Unlike chat, a timeout is safe: retrying a start can't open two auctions, a duplicate gets "running".
-    socket.timeout(5000).emit("auction:start", (err, reply) => {
-      setStarting(false);
-      if (err) setStartError(startErrorText("failed"));
-      else if (!reply.ok) setStartError(startErrorText(reply.error));
+  // A timeout is safe for both: a start sent twice gets "running", and a second Next card gets "no_break".
+  const startGame = useCallback(() => {
+    setPending("start");
+    setGameError(null);
+    socket.timeout(5000).emit("game:start", (err, reply) => {
+      setPending(null);
+      if (err) setGameError(gameErrorText("failed"));
+      else if (!reply.ok) setGameError(gameErrorText(reply.error));
+    });
+  }, []);
+
+  const nextCard = useCallback(() => {
+    setPending("next");
+    setGameError(null);
+    socket.timeout(5000).emit("game:next", (err, reply) => {
+      setPending(null);
+      if (err) setGameError(gameErrorText("failed"));
+      else if (!reply.ok) setGameError(gameErrorText(reply.error));
     });
   }, []);
 
@@ -172,7 +210,10 @@ export function RoomLive({
           entered.current = true;
           setMembers(reply.snapshot.members);
           setBans(reply.snapshot.bans);
-          setAuction(hold(reply.snapshot.auction));
+          applyAuction(reply.snapshot.auction);
+          applyGame(reply.snapshot.game);
+          // What a snapshot shows isn't news: announce only what happens after it.
+          if (reply.snapshot.auction.status === "running") announcedStart.current = reply.snapshot.auction.id;
           // A chat:message can arrive just before this reply: keep what is newer than the snapshot.
           const { messages } = reply.snapshot;
           const last = messages.at(-1)?.id ?? 0;
@@ -193,16 +234,19 @@ export function RoomLive({
       if (!members.some((m) => m.userId === me)) router.refresh();
     };
     const onAuction = (state: AuctionState) => {
-      setAuction(hold(state));
-      setStartError(null);
-      if (state.status === "running") {
-        setAnnouncement(
-          state.offer === null || state.bidder === null
-            ? `${state.item.name} is up at $${state.item.startingPrice}. ${state.marked.name} is marked`
-            : `${state.bidder.name} offers $${state.offer}`,
-        );
-      }
+      applyAuction(state);
+      setGameError(null);
+      if (state.status === "running" && state.offer !== null && state.bidder) setAnnouncement(`${state.bidder.name} offers $${state.offer}`);
       if (state.status === "sold") setAnnouncement(`${state.item.name} sold to ${state.buyer.name} for $${state.price}`);
+      announceTurn();
+    };
+    const onGame = (state: GameState) => {
+      applyGame(state);
+      setGameError(null);
+      if (state.status === "running" && state.breakEndsAt !== null) {
+        setBreakAnnouncement(`Next card in ${Math.max(0, Math.round((state.breakEndsAt - state.serverNow) / 1000))} seconds`);
+      }
+      announceTurn();
     };
     const onMessage = (m: ChatMessage) => setMessages((list) => merge(list, m));
     const onDisconnect = () => {
@@ -224,6 +268,7 @@ export function RoomLive({
       .on("disconnect", onDisconnect)
       .on("room:members", onMembers)
       .on("auction:state", onAuction)
+      .on("game:state", onGame)
       .on("chat:message", onMessage);
 
     if (socket.connected) enter();
@@ -235,12 +280,13 @@ export function RoomLive({
         .off("disconnect", onDisconnect)
         .off("room:members", onMembers)
         .off("auction:state", onAuction)
+        .off("game:state", onGame)
         .off("chat:message", onMessage);
       entered.current = false;
       // Leaving the page ends presence: the server counts a player online only while a socket is in the room.
       socket.disconnect();
     };
-  }, [live, code, me, router, flush, updateOutbox]);
+  }, [live, code, me, router, flush, updateOutbox, applyAuction, applyGame, announceTurn]);
 
   return (
     <>
@@ -262,10 +308,14 @@ export function RoomLive({
           myMoney={members.find((m) => m.userId === me)?.money}
           isMaster={isMaster}
           seated={members.length}
-          starting={starting}
-          startError={startError}
+          game={game.state}
+          gameOffset={game.offset}
+          pending={pending}
+          gameError={gameError}
           announcement={announcement}
-          onStart={startAuction}
+          breakAnnouncement={breakAnnouncement}
+          onStartGame={startGame}
+          onNext={nextCard}
           onBid={bid}
         />
       )}
