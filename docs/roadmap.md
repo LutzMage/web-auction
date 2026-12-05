@@ -14,7 +14,7 @@ The number is the suggested order. "Needs" lists the milestones that must be don
 | 1 | [Lobby](#1-lobby) | [001](specs/001/spec.md) | Done | 0 |
 | 2 | [Room master tools](#2-room-master-tools) | [002](specs/002/spec.md) | Done | 1 |
 | 3 | [One auction](#3-one-auction) | [003](specs/003/spec.md) | Done | 1 |
-| 4 | [A full game](#4-a-full-game) | 004 | Not started | 3 |
+| 4 | [A full game](#4-a-full-game) | [004](specs/004/spec.md) | In progress | 3 |
 | 5 | [Auction master in the chat](#5-auction-master-in-the-chat) | 005 | Not started | 3 |
 | 6 | [Camera and microphone](#6-camera-and-microphone) | 006 | Not started | 2 |
 | 7 | [Auction master on voice](#7-auction-master-on-voice) | 007 | Not started | 5, 6 |
