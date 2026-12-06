@@ -131,11 +131,11 @@ describe("a hand-over racing a leave", () => {
     }
 
     expect(await transfer).toEqual({ ok: true, roomId });
-    expect(await leave).toEqual({ roomId, closed: false });
+    expect(await leave).toEqual({ roomId, closed: false, ended: false });
     // The leave read master_id after the lock, saw the role it was just given, and passed it on.
     expect((await getOpenRoom(code))!.members).toEqual([
-      { userId: master, name: "player", isMaster: true, money: 500, items: 0 },
-      { userId: others[1], name: "player", isMaster: false, money: 500, items: 0 },
+      { userId: master, name: "player", isMaster: true, money: null, points: null, families: null, status: null },
+      { userId: others[1], name: "player", isMaster: false, money: null, points: null, families: null, status: null },
     ]);
   });
 

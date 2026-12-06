@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { BannedPlayer, Member, ModerationReply } from "@/lib/events";
 import { isMuted, time } from "./clock";
+import { familiesText } from "./game-text";
 import { secondaryButton } from "@/components/button-styles";
 import { ManageMenu, MenuItem } from "./manage-menu";
 import { moderationReason } from "./moderation-reason";
@@ -14,7 +15,7 @@ const unbanButtonId = (userId: string) => `unban-${userId}`;
 export const SEAT_BG = ["bg-seat-1", "bg-seat-2", "bg-seat-3", "bg-seat-4", "bg-seat-5", "bg-seat-6"];
 
 // The server-rendered list doesn't know who is online yet, so `online` is optional until the socket answers.
-// The same goes for `mutedUntil`. `money` and `items` come with the first render, so they're required.
+// The same goes for `mutedUntil`. The game fields come with the first render (null with no game), so they're required.
 export type ListedMember = Omit<Member, "online" | "mutedUntil"> & { online?: boolean; mutedUntil?: string | null };
 
 export type ModerationEvent = "room:transfer" | "room:mute" | "room:unmute" | "room:ban" | "room:unban";
@@ -82,13 +83,17 @@ export function MemberList({
               {/* One wrapping line, so money and items fall to a second line at 360px instead of squeezing the name. */}
               <span className="flex flex-wrap items-center gap-x-3 text-sm font-medium text-ink-soft">
                 {m.online !== undefined && <Presence online={m.online} />}
-                <span>${m.money}</span>
-                <span>
-                  {m.items} {m.items === 1 ? "item" : "items"}
-                </span>
+                {/* null: no game runs, or the player isn't in it. Show nothing, not "$0". */}
+                {m.money !== null && <span>${m.money}</span>}
+                {m.points !== null && <span>{m.points} pts</span>}
+                {m.families !== null && <span>{familiesText(m.families)}</span>}
               </span>
             </span>
             {m.isMaster && <span className="rounded-full bg-lemon px-3 py-1 text-sm font-semibold">Room master</span>}
+            {/* The word, not a color: why this player isn't bidding. */}
+            {m.status === "done" && <span className="rounded-full bg-mint px-3 py-1 text-sm font-semibold">Done</span>}
+            {m.status === "out" && <span className="rounded-full bg-sky px-3 py-1 text-sm font-semibold">Out of money</span>}
+            {m.status === "watching" && <span className="rounded-full bg-sky px-3 py-1 text-sm font-semibold">Watching</span>}
             {/* Text, not only color: "Muted until 21:45". */}
             {isMuted(m.mutedUntil, now) && (
               <span className="rounded-full bg-bubblegum px-3 py-1 text-sm font-semibold">Muted until {time(m.mutedUntil!)}</span>

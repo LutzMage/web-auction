@@ -2,8 +2,23 @@
 import { z } from "zod";
 
 /**
+ * One family's cards a player holds in a game. `bonus`: what the family adds to their points: 0 for 1 card, then
+ * +20, +50 and +100 for 2, 3 and 4. Lists of these are sorted by most cards first, then family name A to Z.
+ */
+export type FamilyCards = { family: string; count: number; bonus: number };
+/**
+ * A seated player's place in the running game.
+ * - playing: can be marked and can bid.
+ * - done: has 4 cards. Watches the rest of the game.
+ * - out: can't pay the starting price of any unsold card. Permanent: money only goes down.
+ * - watching: not in this game: joined during it, or was banned from it. Plays the next one.
+ */
+export type PlayerStatus = "playing" | "done" | "out" | "watching";
+/**
  * `mutedUntil`: when the player's mute ends (ISO 8601, server time), or null. A mute ends without an event: compare with the clock.
- * `money`: their money in this room, whole dollars. `items`: how many items they've bought in this room.
+ * In the running game: `money` (whole dollars), `points` (card points plus family bonuses, as they stand now) and
+ * `families` (the cards they've bought). All three null when no game runs, and for a player watching it.
+ * `status`: null only when no game runs.
  */
 export type Member = {
   userId: string;
@@ -11,8 +26,10 @@ export type Member = {
   isMaster: boolean;
   online: boolean;
   mutedUntil: string | null;
-  money: number;
-  items: number;
+  money: number | null;
+  points: number | null;
+  families: FamilyCards[] | null;
+  status: PlayerStatus | null;
 };
 /** A stored chat message. `id` is the server's order: sort by it, never by arrival. `sentAt` is the server's time, ISO 8601. */
 export type ChatMessage = { id: number; userId: string; name: string; body: string; sentAt: string };
@@ -45,8 +62,37 @@ export type AuctionState =
     }
   | { status: "sold"; id: string; item: AuctionItem; buyer: AuctionPlayer; price: number }
   | { status: "none" };
+/**
+ * One ranked player in a finished game: everyone who played, those who left included; banned players aren't ranked.
+ * `place`: 1 is the winner. More points rank first, and a tie on points goes to more money left. Players tied on
+ * both share the place, and the next place skips (1, 1, 3): several players can have place 1.
+ * `decidedByMoney`: another ranked player has the same points but a different place, so money settled the order
+ * between them. False for a shared place.
+ */
+export type GameResult = {
+  userId: string;
+  name: string;
+  place: number;
+  points: number;
+  money: number;
+  families: FamilyCards[];
+  decidedByMoney: boolean;
+};
+/**
+ * The room's game, in game:state and the snapshot. Times are ms since the epoch on the server's clock, as in
+ * AuctionState: keep offset = serverNow - Date.now() when it arrives.
+ * - none: no game has finished or runs in this room, or its last game was abandoned (the room closed mid-game).
+ * - running: `turn` is the turn being played (1 first), or during a break the one that just ended. `cardsLeft`:
+ *   cards not sold in this game, the one up for auction included (34 on turn 1). `breakEndsAt`: during a break,
+ *   when the next turn starts by itself; null during a turn.
+ * - finished: the room's last game, when none runs. `results`: the ranking, by place, then name A to Z.
+ */
+export type GameState =
+  | { status: "none" }
+  | { status: "running"; id: string; turn: number; cardsLeft: number; breakEndsAt: number | null; serverNow: number }
+  | { status: "finished"; id: string; results: GameResult[] };
 // messages are the room's last 50, oldest first
-export type RoomSnapshot = RoomPeople & { code: string; messages: ChatMessage[]; auction: AuctionState };
+export type RoomSnapshot = RoomPeople & { code: string; messages: ChatMessage[]; auction: AuctionState; game: GameState };
 export type EnterError = "not_found" | "closed" | "no_seat";
 export type EnterReply = { ok: true; snapshot: RoomSnapshot } | { ok: false; error: EnterError };
 export type ChatSendError = "invalid" | "rate_limited" | "no_seat" | "muted";
@@ -63,19 +109,33 @@ export type ChatSendReply =
 export type ModerationError = "not_master" | "no_target" | "invalid";
 export type ModerationReply = { ok: true } | { ok: false; error: ModerationError };
 /**
- * Checked in this order. not_master: the caller isn't this room's master (or has no seat). running: an
- * auction runs (or is closing). too_few_players: fewer than 2 seated. no_items: every item is sold in this
- * room. nobody_can_pay: no seated player has the starting price of any item left.
+ * Checked in this order. not_master: the caller isn't this room's master (or has no seat). running: a game
+ * already runs in the room. too_few_players: fewer than 2 seated.
  */
-export type AuctionStartError = "not_master" | "running" | "too_few_players" | "no_items" | "nobody_can_pay";
-export type AuctionStartReply = { ok: true } | { ok: false; error: AuctionStartError };
+export type GameStartError = "not_master" | "running" | "too_few_players";
+export type GameStartReply = { ok: true } | { ok: false; error: GameStartError };
+/**
+ * not_master: as for game:start. no_break: nothing to cut short: a turn is running, no game is, or the next
+ * turn has just started by itself.
+ */
+export type GameNextError = "not_master" | "no_break";
+export type GameNextReply = { ok: true } | { ok: false; error: GameNextError };
 /**
  * Checked in this order. invalid: `amount` isn't a positive whole number. no_seat: the bidder holds no seat.
- * no_auction: none runs in their room. ended: it arrived at or after the end, by the server's clock (or the
+ * not_playing: their status isn't "playing": no game runs, or they're watching, done, out of money or banned.
+ * no_auction: none runs in their room (a break). ended: it arrived at or after the end, by the server's clock (or the
  * sale is closing). highest: the bidder already holds the current offer. too_low: below `minimum`. too_much:
  * above the bidder's money.
  */
-export type AuctionBidError = "invalid" | "no_seat" | "no_auction" | "ended" | "highest" | "too_low" | "too_much";
+export type AuctionBidError =
+  | "invalid"
+  | "no_seat"
+  | "not_playing"
+  | "no_auction"
+  | "ended"
+  | "highest"
+  | "too_low"
+  | "too_much";
 export type AuctionBidReply =
   | { ok: true }
   | { ok: false; error: Exclude<AuctionBidError, "too_low" | "too_much"> }
@@ -97,9 +157,11 @@ export interface ClientToServerEvents {
   "room:ban": (payload: { userId: string }, ack: (reply: ModerationReply) => void) => void;
   // Only lets them join again by code; it gives no seat back.
   "room:unban": (payload: { userId: string }, ack: (reply: ModerationReply) => void) => void;
-  // No payload: socket.emitWithAck("auction:start"). On success the whole room, the caller included, gets
-  // auction:state with the running auction. A refusal reaches only the caller.
-  "auction:start": (ack: (reply: AuctionStartReply) => void) => void;
+  // No payload: socket.emitWithAck("game:start"). Every seated player joins with $800, and turn 1 starts at once.
+  // On success the whole room gets game:state, auction:state and room:members. A refusal reaches only the caller.
+  "game:start": (ack: (reply: GameStartReply) => void) => void;
+  // No payload. Ends the break now: the next turn starts, and the room gets game:state and auction:state.
+  "game:next": (ack: (reply: GameNextReply) => void) => void;
   // An offer in the bidder's room. On success the whole room, the bidder included, gets auction:state with the
   // new offer, bidder and endsAt (10 seconds from now). A refusal reaches only the bidder and changes nothing.
   "auction:bid": (payload: { amount: number }, ack: (reply: AuctionBidReply) => void) => void;
@@ -108,8 +170,11 @@ export interface ClientToServerEvents {
 export interface ServerToClientEvents {
   "room:members": (payload: RoomPeople) => void;
   "chat:message": (message: ChatMessage) => void;
-  // To the room on every start, accepted offer and sale. A sale also sends room:members, since money and items changed.
+  // To the room on every turn start, accepted offer and sale.
   "auction:state": (state: AuctionState) => void;
+  // To the room on every game start, turn start, sale (the break begins) and end. Each also sends auction:state
+  // and room:members, since money and cards may have changed.
+  "game:state": (state: GameState) => void;
 }
 
 export const MESSAGE_MAX_LENGTH = 500;
