@@ -2,7 +2,7 @@
 
 | Author | Spec ID | Status | Branch | Last Updated |
 | --- | --- | --- | --- | --- |
-| Camilo C. Pacheco | 004 | In progress | `feature/004-full-game` | 2026-12-05 |
+| Camilo C. Pacheco | 004 | Done | `feature/004-full-game` | 2026-12-05 |
 
 ## Summary
 
@@ -71,10 +71,11 @@ stateDiagram-v2
 ### Leaving, bans and late arrivals
 
 - **Leaving:** a player whose seat frees keeps their money, cards and points in the game. If they take a seat again before it ends, they're back in. While they're away they aren't marked, and their offers stay binding as in spec 003.
-- **A ban** takes the player out of the game for good. Their cards stay sold, and they're not ranked.
+- **A ban** takes the player out of the game for good. Their cards stay sold, and they're not ranked. If they're unbanned and come back during the same game, they watch.
 - **Joining during a game:** the player takes a seat and **watches**. They aren't marked and can't bid, and they join the next game.
 - **The room master** changes as in spec 002, and the game goes on.
-- **The room closes:** if the last seat frees during a game, the game ends without a winner and is saved as abandoned.
+- **The room closes:** if the last seat frees during a game, the game ends without a winner and is saved as abandoned. In practice that only happens during an auction: during a break, the leave that leaves one player has already ended the game with results.
+- **A known gap:** a leave in the instant between a sale being saved and its auction leaving Redis still sees the auction, so the game ends at the next turn start (**Next card**, or within 30 seconds) instead of at once.
 
 ## Data layer
 
@@ -89,17 +90,18 @@ Owned by the DB expert. Amounts are whole dollars.
 | `room_wallets` | Removed | Replaced by `game_players`. |
 
 - **Old data:** the wallets and sales from spec 003 belong to no game. The migration deletes them. It's development data only.
+- **Migrations:** `0006_full_game.sql` makes every change above. `0007_games_room_started_index.sql` adds an index on `games` (`room_id`, `started_at`) for a room's last game, which every snapshot and game broadcast reads.
 - **Live state stays in Redis**, as in spec 003:
   - the running auction (`auction:<roomId>` and `auction-ends`);
-  - the break: a sorted set of room ids scored by when the next turn starts, so the sweep finds overdue breaks the same way it finds overdue auctions.
+  - the break: the sorted set `turn-starts` of room ids scored by when the next turn starts, so the sweep finds overdue breaks the same way it finds overdue auctions.
 - **What's derived, not stored:**
   - **Card points and bonuses** come from `items.points` and the game's sales. Only the final score is stored, with the results.
   - **Whether a player is active** comes from their seat, their sales in the game and their money.
 
 ## Technologies and real-time events
 
-- **The game loop is a state machine** (the diagram above). PostgreSQL holds which game is running. Redis holds the running auction or the break's end time. A pure function decides what comes next after each sale, leave or ban: another break, or the end. Tests call it directly with the clock passed in, like `auction.ts`.
-- **The sweep that closes auctions** also starts overdue turns. After a restart, its first pass starts a turn whose break ended while the server was down. A running auction closes on that pass too, as in spec 003. No game state lives only in memory.
+- **The game loop is a state machine** (the diagram above). PostgreSQL holds which game is running. Redis holds the running auction or the break's end time. Plain functions in `game.ts` decide what comes next after each sale, leave or ban: another break, or the end. They run inside the transaction of the sale or the leave, and tests call them directly with the clock passed in, like `auction.ts`.
+- **The sweep that closes auctions** also starts overdue turns. It claims a break with `ZREM`, like **Next card**, so only one of them starts the turn. After a restart, its first pass starts a turn whose break ended while the server was down. A running auction closes on that pass too, as in spec 003. When the server starts, a running game with neither an auction nor a break (a crash between a sale and its break) gets a break that ends at once. No game state lives only in memory.
 - **The end of the game is one transaction.** With the room's row locked, it computes every player's score and place, writes them, and marks the game `finished`. The lock is the same one joining, leaving, the room master tools and starting take. A repeat finds the game already finished and does nothing.
 - **Scoring** is a pure function from a player's cards to their points: card points plus family bonuses. It's tested on its own.
 - **The break on the pages** works like the countdown: the server sends when the next turn starts and its own time, and each page corrects for its clock's offset.
@@ -110,13 +112,13 @@ New and changed events (in `src/lib/events.ts`):
 | --- | --- | --- | --- |
 | `game:start` | client → server | none | `ok`, or an error: `not_master`, `running`, `too_few_players` |
 | `game:next` | client → server | none | `ok`, or an error: `not_master`, `no_break` |
-| `game:state` | server → room | No game; or the running game (turn number, cards left, the break's end and the server's time during a break); or the last game's results (each player's place, name, points, cards by family, money left) | |
+| `game:state` | server → room | No game (also when the last game was abandoned); or the running game (turn number, cards left counting the card up for auction, the break's end and the server's time during a break); or the last game's results, ordered by place then name (each player's place, name, points, cards by family with each family's bonus, money left, and `decidedByMoney` when money settled a tie on points) | |
 | `auction:start` | removed | | Turns start auctions now |
-| `auction:bid` | unchanged | | Gains the error `not_playing`, checked right after `no_seat`: the bidder isn't an active player in the game (watching, done, out of money or banned) |
-| `room:members` | server → room | Each member's `money` and `items` are for the running game. Each member gains `points`, their cards per family, and their status in the game: `playing`, `done`, `out`, `watching` or `null` with no game | |
+| `auction:bid` | unchanged | | Gains the error `not_playing`, checked right after `no_seat`: no game is running, or the bidder isn't an active player in it (watching, done, out of money or banned) |
+| `room:members` | server → room | Each member's `items` count is replaced by the running game's `money`, `points`, cards per family (`families`: family, count and bonus, most cards first) and status: `playing`, `done`, `out` or `watching`. With no game all four are `null`; a watcher has only the status | |
 | `room:enter` | client → server | unchanged | The snapshot gains `game`, the same shape as `game:state` |
 
-- Every start, turn, sale, break and end broadcasts `game:state` and, when money or cards change, `room:members`. `auction:state` keeps its spec 003 shape.
+- Every start, turn, sale, break, end and freed seat broadcasts `game:state`, `auction:state` and `room:members`, in that order. `auction:state` keeps its spec 003 shape.
 
 ## UI behavior
 
@@ -134,6 +136,7 @@ The auction panel becomes the game panel, above the chat.
   - The last sale ("Sold: Tiger Queen to Ana for $160").
   - "Next card in 23 s", counting down with the server's offset.
   - The room master sees **Next card**.
+- **A refused Start game or Next card** shows why next to the button: "A game is already running.", "Needs 2 players.", "The next card is already on its way." or "Only the room master can do that.". With no answer within 5 seconds: "Couldn't reach the server. Try again.".
 - **Players who can't bid** see why instead of the bid box. Each line replaces the bid box:
   - "You have 4 cards: you're done for this game"
   - "You can't pay for any card left"

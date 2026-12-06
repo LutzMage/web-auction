@@ -11,7 +11,7 @@ A multiplayer auction game for learning real-time web development with Next.js. 
 | WebRTC (built into browsers) | Camera and microphone, with Socket.IO relaying the setup messages (not built yet) |
 | [Auth.js v5](https://authjs.dev) | Guest sign-in with a nickname |
 | PostgreSQL + [Drizzle ORM](https://orm.drizzle.team) | Permanent data and migrations |
-| Redis + [ioredis](https://github.com/redis/ioredis) | Seat grace deadlines, rate limits, mutes and the running auctions |
+| Redis + [ioredis](https://github.com/redis/ioredis) | Seat grace deadlines, rate limits, mutes, the running auctions and the breaks between turns |
 | [Zod](https://zod.dev) | Validates everything clients send |
 
 ## Requirements
@@ -55,7 +55,7 @@ Open http://localhost:3000 and sign in as a guest. "Real-time server: connected"
 | `npm start` | Runs the production build |
 | `npm run lint` | ESLint |
 | `npm test` | Unit and integration tests (Vitest) against `auction_test`, migrated first |
-| `npm run test:e2e` | End-to-end tests (Playwright) against the dev server at http://localhost:3000. Start `npm run dev` first. Tests tagged `@slow` wait in real time (a 5-minute mute, a 2-minute grace); skip them with `npm run test:e2e -- --grep-invert @slow`. The auction tests wait out real 10-second countdowns. On a PC with little memory, add `--workers=2` |
+| `npm run test:e2e` | End-to-end tests (Playwright) against the dev server at http://localhost:3000. Start `npm run dev` first. Tests tagged `@slow` wait in real time (a 5-minute mute, a 2-minute grace); skip them with `npm run test:e2e -- --grep-invert @slow`. The auction tests wait out real 10-second countdowns, and the game tests play whole games (under a minute each). On a PC with little memory, add `--workers=2` |
 | `npm run db:generate` | Writes a SQL migration to `drizzle/` from the tables in `src/db/schema.ts` |
 | `npm run db:migrate` | Applies migrations that haven't run yet |
 
@@ -64,6 +64,7 @@ Open http://localhost:3000 and sign in as a guest. "Real-time server: connected"
 ```
 server.ts                           Next.js and Socket.IO on one port; checks who each socket belongs to
 vitest.config.mts                   Unit and integration tests; points them at the test database
+vitest.global-setup.ts              Migrates the test database and empties test Redis (database 1) before each run
 playwright.config.ts                End-to-end tests
 e2e/                                End-to-end tests (*.spec.ts)
 src/
@@ -73,8 +74,10 @@ src/
     rooms/[code]/                   Room page: code, join and leave. room-live.tsx owns the socket;
                                     member-list.tsx and chat-panel.tsx show what it receives;
                                     manage-menu.tsx and confirm-dialog.tsx hold the room master tools;
-                                    auction-panel.tsx shows the auction and the bid box, and
-                                    bid-reason.ts turns refused offers into text
+                                    auction-panel.tsx is the game panel: Start game, the turn
+                                    line, the auction and the bid box, the break with Next card,
+                                    and the results; game-text.ts writes cards per family and the
+                                    game over line; bid-reason.ts turns refused offers into text
     socket-status.tsx               Client component that opens the socket
   components/                       Shared UI: button styles, the code field, submit buttons
   auth.ts                           Auth.js config (guest sign-in)
@@ -87,10 +90,13 @@ src/
   server/io.ts                      Shares the Socket.IO server with Server Actions (getIo)
   server/rooms.ts                   Rooms and seats: create, join, leave, bans at join, passing on the room master
                                     role, the join rate limit
-  server/presence.ts                Socket events (room:enter, chat:send, the room master tools, auction:start,
-                                    auction:bid), online and away, broadcasts, the grace and auction sweeps
-  server/auction.ts                 Auctions: start (item and mark), offers, closing with the sale, the state
-                                    pages see. Every function takes the time as an argument
+  server/presence.ts                Socket events (room:enter, chat:send, the room master tools, game:start,
+                                    game:next, auction:bid), online and away, broadcasts, the grace and game sweeps
+  server/game.ts                    Games: start, turns (card and mark), the break and Next card, who can still
+                                    play, the end and its results, abandoned games, the state pages see
+  server/scoring.ts                 Points by rarity, family bonuses and the ranking (pure functions)
+  server/auction.ts                 A turn's auction: opening it, offers, closing with the sale (which may end
+                                    the game), the state pages see. Every function takes the time as an argument
   server/moderation.ts              Room master tools: hand over, mute, unmute, ban, unban
   server/mute.ts                    5-minute mutes (Redis keys that expire)
   server/chat.ts                    Chat: store a message (10 per 10 seconds) and load the last 50
@@ -98,7 +104,8 @@ src/
   server/room-code.ts               Generates room codes (crypto.randomInt)
   server/actions/rooms.ts           Server Actions the pages call: create, join, leave
 public/items/                       The items' card pictures (<item id>.webp), drawn from the sharp-tcg project
-drizzle/                            SQL migrations, generated from the schema. 0005_seed_items.sql inserts the 34 items
+drizzle/                            SQL migrations, generated from the schema. 0005_seed_items.sql inserts the 34 items;
+                                    0006_full_game.sql adds games, game_players and the items' points
 docs/intent.MD                      What we're building and why
 docs/roadmap.md                     Milestones and their order
 docs/specs/                         One folder per spec: spec, plan, checklist and any clarifications
@@ -114,13 +121,18 @@ docs/design-guidelines.md           The look (Candy pop): colors, type, componen
 - Presence: a player is online while one of their sockets has sent `room:enter` and sits in the room's Socket.IO room. When their last socket drops, the seat is held for 2 minutes: the deadline goes into a Redis sorted set, and `server.ts` checks it every 5 seconds and frees expired seats. On start it gives every open seat a deadline it doesn't already have, because a restart skips the disconnect handlers.
 - Chat: `chat:send` stores the message and answers the sending tab with it; every other tab in the room gets it as `chat:message`. Pages order messages by `id`, the server's order, never by arrival. The rate limit is a Redis sorted set of each player's sends in the last 10 seconds, checked and updated in one Lua script, so two tabs can't slip past it together.
 - Room master tools: `room:transfer`, `room:mute`, `room:unmute`, `room:ban` and `room:unban` each send `{ userId }` and get `{ ok }` or an error back. Every tool locks the room's row (the same lock joining and leaving take), checks from the database that the caller is the room master, and only then checks the target, so a forged event from any page gets `not_master`. On success the whole room gets `room:members`, which carries `{ members, bans }`. When the room master's seat frees, `leaveRoom` gives the role to the player seated longest, in the same transaction. Mutes are Redis keys (`mute:<roomId>:<userId>`) that expire after 5 minutes, and `chat:send` checks them before the rate limit. Bans are rows in `room_bans`, checked when a player takes a seat.
-- Money and items: a player gets a `room_wallets` row with $500 the first time they take a seat in a room, in the same transaction as the seat, and keeps it if they leave and come back. The 34 `items` come from a migration. A row in `sales` records each sold item. Each member in `room:members` and the `room:enter` snapshot carries `money` and `items`, the number of their sales in the room.
-- Auctions:
-  - **Start.** `auction:start` is for the room master only. It locks the room's row, picks an unsold item that someone seated can pay, and marks a player: at random the first time, then in seat order after the last sale's marked player. The auction then goes into the Redis hash `auction:<roomId>`, written by a Lua script that refuses if one already exists, and the room goes into the sorted set `auction-ends`, scored by when its countdown ends. The auction starts with no offer.
-  - **Offers.** `auction:bid` reads the bidder's money from PostgreSQL. Then one Lua script checks the auction, the end time, the highest bidder and the amount, and writes the offer and the new end time. So two offers at the same moment apply one after the other.
-  - **Closing.** `server.ts` runs the auction sweep every 250 ms, in place of a timer per auction. It claims each overdue auction with a Lua script that checks the end time and marks it closing, so a late offer can't slip in. Then one transaction inserts the sale and takes the price from the buyer's wallet. The sale's key is the auction's id, so a repeat records nothing. The buyer is the highest bidder, or the marked player at the starting price if nobody offered. Only after the commit does the auction leave Redis, so a restart in between closes it again, safely. Then the room gets `auction:state` and `room:members`. When the last seat frees and the room closes, its auction leaves Redis without a sale.
-  - **The countdown on the pages.** `auction:state` carries `endsAt` and the server's time `serverNow`. Pages use the gap between the server's clock and their own, so a wrong clock still shows the right seconds.
-- Tests use Redis database 1, so the dev server's grace and auction sweeps can't touch their entries.
+- Games: the `games` row with `status = 'running'` is the truth, and a partial unique index allows one per room. Redis holds only what changes by the second: the running auction and the break.
+  - **Start.** `game:start` is for the room master, with 2 or more players seated. It locks the room's row, inserts the game, gives every seated player a `game_players` row with $800, and starts turn 1, all in one transaction. Money, cards and points belong to the game, so a second game starts fresh and every card can come up again.
+  - **A turn** picks a card unsold in this game that an active player can pay, and marks an active player who can pay it: at random on the first turn, then in seat order after the last marked player. A player is **active** while they're in the game, hold a seat, aren't banned, have fewer than 4 cards and can pay the cheapest unsold card. One query (`activePlayers`) decides it for the mark, offers, the member list and the end.
+  - **The break.** After a sale, the room goes into the sorted set `turn-starts`, scored by when the next turn starts (30 seconds later), in the same Lua step that removes the auction. `game:next` (Next card, room master only) and the game sweep both claim the entry with `ZREM`, and only the caller that removed it starts the turn, so two presses or a press racing the sweep start one turn. When the server starts, it gives every running game with neither an auction nor a break a break that ends at once.
+  - **The end.** When fewer than 2 players are active, the game ends: inside the sale's transaction, or when a leave or a ban happens during a break. A leave during an auction waits for the sale. `endGame` marks the game finished (only if it's still running, so it ends once) and writes each player's points and place to `game_players`. Points are each card's rarity points (`items.points`) plus family bonuses, computed by `scoring.ts`. A tie on points goes to more money, and a full tie shares the place. Banned players aren't ranked. When the last seat frees during an auction, the room closes and the game is saved as `abandoned`, with no results.
+  - **What pages see.** `game:state` carries no game, the running game (turn, cards left, and the break's end with the server's time) or the last game's results. Each member in `room:members` carries the game's `money`, `points`, cards per `families` and a `status` (`playing`, `done`, `out`, `watching`), all null with no game. Every change broadcasts `game:state`, `auction:state` and `room:members`, in that order, and the `room:enter` snapshot carries all three.
+- Auctions (one per turn):
+  - **Opening.** The turn start writes the auction to the Redis hash `auction:<roomId>` with a Lua script that refuses if one already exists, and the room goes into the sorted set `auction-ends`, scored by when its countdown ends. The auction starts with no offer.
+  - **Offers.** `auction:bid` checks that the bidder is active and reads their game money from PostgreSQL. Then one Lua script checks the auction, the end time, the highest bidder and the amount, and writes the offer and the new end time. So two offers at the same moment apply one after the other.
+  - **Closing.** `server.ts` runs the game sweep every 250 ms, in place of a timer per auction or break. It claims each overdue auction with a Lua script that checks the end time and marks it closing, so a late offer can't slip in. Then one transaction inserts the sale, takes the price from the buyer's game money and runs the end rule. The sale's key is the auction's id, so a repeat records nothing. The buyer is the highest bidder, or the marked player at the starting price if nobody offered. Only after the commit does the auction leave Redis, so a restart in between closes it again, safely. When the last seat frees and the room closes, its auction and break leave Redis without a sale.
+  - **The countdowns on the pages.** `auction:state` and `game:state` carry the end time and the server's time `serverNow`. Pages use the gap between the server's clock and their own, so a wrong clock still shows the right seconds.
+- Tests use Redis database 1, so the dev server's sweeps can't touch their entries, and the test setup empties it before each run so entries left by earlier runs don't pile up.
 - `server.ts` reads `.env` before anything else loads, so code it imports can use `DATABASE_URL` and `REDIS_URL` right away. Keep those variables in `.env`, not `.env.local`.
 
 ## Deploying
