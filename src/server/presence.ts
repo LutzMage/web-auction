@@ -67,7 +67,8 @@ async function broadcastPlay(io: AppServer, roomId: string): Promise<void> {
 async function seatFreed(io: AppServer, userId: string, roomId: string): Promise<void> {
   // Broadcast before taking their tabs out: this list without them is how their tabs learn the seat is
   // gone (a tab that entered just before the sweep holds a snapshot with itself in it; a banned tab too).
-  await broadcastMembers(io, roomId);
+  // The whole play, members last: the leave or ban may have ended the game.
+  await broadcastPlay(io, roomId);
   io.in(userChannel(userId)).socketsLeave(roomChannel(roomId));
 }
 

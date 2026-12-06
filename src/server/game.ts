@@ -108,6 +108,43 @@ export async function endGame(tx: Tx, gameId: string): Promise<boolean> {
   return true;
 }
 
+/**
+ * The end rule after a leave or a ban, with the room's row locked by `tx`: between turns, the game ends if fewer
+ * than 2 players can still play. During an auction it waits, and the sale runs the rule right after. True when
+ * this call ended the game: the caller drops its break after the commit.
+ */
+export async function endIfTooFewActive(tx: Tx, roomId: string): Promise<boolean> {
+  const game = await runningGame(tx, roomId);
+  if (!game) return false;
+  // Auctions open under this lock, so none can start meanwhile.
+  // shortcut: a sale that committed but hasn't left Redis yet still counts as an auction, so a leave in that instant
+  // ends the game at the next turn start instead (Next card, or 30 s); close the window if it ever matters.
+  if (await redis.exists(auctionKey(roomId))) return false;
+  if ((await activePlayers(tx, game.id)).length >= 2) return false;
+  return endGame(tx, game.id);
+}
+
+/** A room that closed abandons its running game: no winner, no results. The caller drops its auction and break. */
+export function abandonGame(tx: Tx, roomId: string) {
+  return tx
+    .update(games)
+    .set({ status: "abandoned", endedAt: sql`now()` })
+    .where(and(eq(games.roomId, roomId), eq(games.status, "running")));
+}
+
+/** A ban takes the player out of the room's running game for good: never active again, and not ranked. */
+export function banFromGame(tx: Tx, roomId: string, userId: string) {
+  return tx
+    .update(gamePlayers)
+    .set({ banned: true })
+    .where(
+      and(
+        eq(gamePlayers.userId, userId),
+        sql`${gamePlayers.gameId} = (SELECT id FROM games WHERE room_id = ${roomId} AND status = 'running')`,
+      ),
+    );
+}
+
 /** Starts a game in the caller's room: every seated player joins with $800, and turn 1 starts at once. */
 export function startGame(callerId: string, now = Date.now()): Promise<Result<GameStartError>> {
   return db.transaction(async (tx): Promise<Result<GameStartError>> => {
@@ -189,7 +226,7 @@ export async function startTurnAfterBreak(roomId: string, now = Date.now()): Pro
   try {
     return await db.transaction(async (tx) => {
       const [room] = await tx.select({ closedAt: rooms.closedAt }).from(rooms).where(eq(rooms.id, roomId)).for("update");
-      // shortcut: a closed room's game stays running, with nothing more to do; leaving a game will abandon it.
+      // A closed room's game was abandoned when it closed: a break that outlived it starts nothing.
       if (!room || room.closedAt) return "none";
       return startTurnIn(tx, roomId, now);
     });
@@ -227,7 +264,7 @@ export async function seedBreaks(now = Date.now()): Promise<void> {
   }
 }
 
-/** The room's running game, else its last finished game, else none. `serverNow` is `now`. */
+/** The room's running game, else its last finished game, else none (also after an abandoned game). `serverNow` is `now`. */
 export async function gameState(roomId: string, now = Date.now()): Promise<GameState> {
   // ORDER BY started_at DESC LIMIT 1 is the backward scan of games_room_started_idx.
   const [game] = await db

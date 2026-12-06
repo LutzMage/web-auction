@@ -65,6 +65,11 @@ test("AC-04, AC-05, AC-07 and AC-13: a game played to the end shows its results,
   await expect(host.getByRole("button", { name: "Start game" })).toBeEnabled();
   await expect(guest.getByRole("button", { name: "Start game" })).toHaveCount(0);
 
+  // At phone width the results are a list that wraps: nothing scrolls sideways.
+  await guest.setViewportSize({ width: 360, height: 740 });
+  await expect(guest.getByRole("heading", { name: "Game over" })).toBeVisible();
+  expect(await guest.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
+
   // A reload shows the same results.
   await guest.reload();
   await expect(guest.getByRole("heading", { name: "Game over" })).toBeVisible();

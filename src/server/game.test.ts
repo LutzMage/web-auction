@@ -6,6 +6,7 @@ import { gamePlayers, games, items, sales, users } from "@/db/schema";
 import { redis } from "@/lib/redis";
 import { auctionKey, auctionState, BREAK_MS, closeAuction, dropAuction, overdueBreaks, placeBid, TURN_STARTS_KEY } from "./auction";
 import { endGame, gameState, nextTurn, seedBreaks, startGame, startTurnAfterBreak } from "./game";
+import { banMember, unbanMember } from "./moderation";
 import { createRoom, joinRoom, leaveRoom, seatedMembers } from "./rooms";
 import { score } from "./scoring";
 
@@ -340,33 +341,146 @@ describe("when no turn can start", () => {
     ]);
   });
 
-  test("fewer than 2 of the game's players are seated: the game finishes when the break ends", async () => {
-    const { roomId, gameId, players } = await newGame(2);
-    const t = await finishTurn(roomId);
-    await leaveRoom(players[1]);
-    expect(await startTurnAfterBreak(roomId, t + BREAK_MS)).toBe("finished");
-    expect((await gameRow(gameId)).status).toBe("finished");
-  });
+});
 
-  test("a player who joined during the game doesn't count", async () => {
-    const { roomId, gameId, code, players } = await newGame(2);
+describe("leaving, bans and late arrivals", () => {
+  const placesOf = async (roomId: string) => {
+    const state = await gameState(roomId);
+    return state.status === "finished" ? state.results.map((r) => [r.userId, r.place]) : state.status;
+  };
+
+  test("a player who joined during the game watches: never marked, and their offers are not_playing", async () => {
+    const { roomId, code, master } = await newGame(2);
     const [late] = await newPlayers(1);
     await joinRoom(late, code);
-    const t = await finishTurn(roomId);
-    await leaveRoom(players[1]);
-    expect(await startTurnAfterBreak(roomId, t + BREAK_MS)).toBe("finished");
-    expect((await gameRow(gameId)).status).toBe("finished");
+    expect(await statuses(roomId)).toEqual(["playing", "playing", "watching"]);
+    for (let turn = 0; turn < 3; turn++) {
+      const { marked, item } = await running(roomId);
+      expect(marked.userId).not.toBe(late);
+      expect(await placeBid(late, item.startingPrice)).toEqual({ ok: false, error: "not_playing" });
+      expect(await nextTurn(master, (await finishTurn(roomId)) + 1)).toEqual({ ok: true, roomId });
+    }
   });
 
-  test("a closed room starts no turn", async () => {
+  test("a player who comes back during the game has their money and cards, and the mark follows their new seat", async () => {
+    const { roomId, code, gameId, master, players } = await newGame(3);
+    const [, back, third] = players;
+    const t = await finishTurn(roomId);
+    await give(gameId, roomId, back, [(await unsoldIn(gameId))[0].id]);
+    await setMoney(gameId, [back], 555);
+    const before = (await seatedMembers(roomId)).find((m) => m.userId === back);
+
+    await leaveRoom(back);
+    expect(await joinRoom(back, code)).toMatchObject({ ok: true });
+    // Seated last now, and back in the game as they were.
+    expect((await seatedMembers(roomId)).map((m) => m.userId)).toEqual([master, third, back]);
+    expect((await seatedMembers(roomId)).at(-1)).toEqual(before);
+
+    // A later sale marked the room master: the mark goes to the third seat, then to the one who came back.
+    await db.insert(sales).values({ id: randomUUID(), gameId, roomId, itemId: (await unsoldIn(gameId))[0].id, buyerId: master, markedId: master, price: 1 });
+    expect(await nextTurn(master, t + 1)).toEqual({ ok: true, roomId });
+    expect((await running(roomId)).marked.userId).toBe(third);
+    expect(await nextTurn(master, (await finishTurn(roomId)) + 1)).toEqual({ ok: true, roomId });
+    expect((await running(roomId)).marked.userId).toBe(back);
+  });
+
+  test("a leave during a break that leaves fewer than 2 active players ends the game at once, the leaver ranked", async () => {
+    const { roomId, gameId, code, players } = await newGame(2);
+    const [late] = await newPlayers(1);
+    await joinRoom(late, code); // watching: doesn't count
+    await finishTurn(roomId);
+    await leaveRoom(players[1]);
+
+    const game = await gameRow(gameId);
+    expect(game.status).toBe("finished");
+    expect(game.endedAt).not.toBeNull();
+    expect(await breakOf(roomId)).toBeNull();
+    // The leaver is ranked too.
+    expect(((await placesOf(roomId)) as string[][]).map(([userId]) => userId).sort()).toEqual([...players].sort());
+  });
+
+  test("a leave during an auction waits for the sale, and the sale ends the game", async () => {
+    const { roomId, gameId, players } = await newGame(2);
+    const { marked, endsAt } = await running(roomId);
+    const leaver = players.find((p) => p !== marked.userId)!;
+    await leaveRoom(leaver);
+    expect((await gameRow(gameId)).status).toBe("running");
+    expect(await auctionOn(roomId)).toBe(true);
+
+    expect(await closeAuction(roomId, endsAt)).toBe(true);
+    expect((await gameRow(gameId)).status).toBe("finished");
+    expect(await breakOf(roomId)).toBeNull();
+    expect(await placesOf(roomId)).toEqual([
+      [marked.userId, 1],
+      [leaver, 2],
+    ]);
+  });
+
+  test("a ban during a break that leaves fewer than 2 active players ends the game; the banned player isn't ranked, and their cards stay sold", async () => {
+    const { roomId, gameId, master, players } = await newGame(2);
+    const target = players[1];
+    await finishTurn(roomId);
+    await give(gameId, roomId, target, [(await unsoldIn(gameId))[0].id]);
+    const sold = (await cardsOf(gameId, target)).length;
+
+    expect(await banMember(master, target)).toEqual({ ok: true, roomId });
+    expect((await gameRow(gameId)).status).toBe("finished");
+    expect(await breakOf(roomId)).toBeNull();
+    expect(await placesOf(roomId)).toEqual([[master, 1]]);
+    expect((await cardsOf(gameId, target)).length).toBe(sold);
+  });
+
+  test("a banned player is out of the game for good: unbanned and back, they watch", async () => {
+    const { roomId, code, gameId, master, players } = await newGame(3);
+    const target = players[2];
+    const t = await finishTurn(roomId);
+    expect(await banMember(master, target)).toMatchObject({ ok: true });
+    expect((await gameRow(gameId)).status).toBe("running"); // 2 players can still play
+
+    expect(await unbanMember(master, target)).toMatchObject({ ok: true });
+    expect(await joinRoom(target, code)).toMatchObject({ ok: true });
+    expect(await statuses(roomId)).toEqual(["playing", "playing", "watching"]);
+    expect((await seatedMembers(roomId)).at(-1)).toMatchObject({ money: null, points: null, families: null });
+    expect(await nextTurn(master, t + 1)).toEqual({ ok: true, roomId });
+    const { marked, item } = await running(roomId);
+    expect(marked.userId).not.toBe(target);
+    expect(await placeBid(target, item.startingPrice)).toEqual({ ok: false, error: "not_playing" });
+
+    await dropAuction(roomId);
+    await end(gameId);
+    expect(((await placesOf(roomId)) as string[][]).map(([userId]) => userId)).not.toContain(target);
+  });
+
+  test("a room that closes during a turn abandons its game: no results, and its auction leaves Redis", async () => {
+    const { roomId, gameId, players } = await newGame(2);
+    const { endsAt } = await running(roomId);
+    for (const p of players) await leaveRoom(p);
+
+    const game = await gameRow(gameId);
+    expect(game.status).toBe("abandoned");
+    expect(game.endedAt).not.toBeNull();
+    expect(await auctionOn(roomId)).toBe(false);
+    expect(await closeAuction(roomId, endsAt)).toBe(false);
+    const rows = await db.select({ points: gamePlayers.points, place: gamePlayers.place }).from(gamePlayers).where(eq(gamePlayers.gameId, gameId));
+    expect(rows).toEqual([
+      { points: null, place: null },
+      { points: null, place: null },
+    ]);
+    expect(await gameState(roomId)).toEqual({ status: "none" });
+  });
+
+  test("everyone leaving during a break: the leave that left one player finished the game with results, and no turn starts", async () => {
     const { roomId, gameId, players } = await newGame(2);
     const t = await finishTurn(roomId);
     for (const p of players) await leaveRoom(p);
-    expect(await breakOf(roomId)).toBeNull(); // the break left with the room
+    // Abandoned only when the room closes on a running game, which only an auction can hold off.
+    expect((await gameRow(gameId)).status).toBe("finished");
+    const places = await db.select({ place: gamePlayers.place }).from(gamePlayers).where(eq(gamePlayers.gameId, gameId));
+    expect(places.map((p) => p.place).sort()).toEqual([1, 2]); // the turn's buyer has a card's points
+    expect(await breakOf(roomId)).toBeNull();
     await redis.zadd(TURN_STARTS_KEY, t + BREAK_MS, roomId); // as if a break had outlived it
     expect(await startTurnAfterBreak(roomId, t + BREAK_MS)).toBe("none");
     expect(await auctionOn(roomId)).toBe(false);
     expect(await breakOf(roomId)).toBeNull();
-    expect((await gameRow(gameId)).status).toBe("running"); // abandoning it comes with the rules for leaving
   });
 });

@@ -4,8 +4,8 @@ import { gamePlayers, games, roomBans, roomMembers, rooms, users } from "@/db/sc
 import type { Member } from "@/lib/events";
 import { isRoomCode, normalizeRoomCode } from "@/lib/room-code";
 import { redis } from "@/lib/redis";
-import { dropAuction } from "./auction";
-import { activePlayers, gameCards } from "./game";
+import { dropAuction, TURN_STARTS_KEY } from "./auction";
+import { abandonGame, activePlayers, endIfTooFewActive, gameCards } from "./game";
 import { clearGrace, startGrace } from "./grace";
 import { clearMute } from "./mute";
 import { generateRoomCode } from "./room-code";
@@ -214,21 +214,31 @@ async function takeSeat(userId: string, code: string): Promise<JoinResult> {
   }
 }
 
+type Left = { roomId: string; closed: boolean; ended: boolean };
+
 /**
  * Frees the player's seat, and closes the room when it was the last one. A room master's role passes to
- * the player seated longest. Null when they had no seat.
+ * the player seated longest. Between turns, the game ends if fewer than 2 players can still play; a room that
+ * closes abandons its game. Null when they had no seat.
  * With `roomId`, only a seat in that room: the grace sweep must not free a seat the player took since.
  */
-export async function leaveRoom(userId: string, roomId?: string): Promise<{ roomId: string; closed: boolean } | null> {
+export async function leaveRoom(userId: string, roomId?: string): Promise<Left | null> {
   const left = await db.transaction((tx) => leaveRoomIn(tx, userId, roomId));
-  if (left) await clearGrace(left.roomId, userId);
-  // The room lock orders a sale racing this: one that locks first sells; one that locks after sees the room closed.
-  if (left?.closed) await dropAuction(left.roomId);
+  if (left) await afterLeave(left, userId);
   return left;
 }
 
-/** leaveRoom inside the caller's transaction, for a ban. The caller clears the grace deadline after the commit. */
-export async function leaveRoomIn(tx: Tx, userId: string, roomId?: string): Promise<{ roomId: string; closed: boolean } | null> {
+/** What a leave does in Redis, after its commit. A ban runs it too. */
+export async function afterLeave(left: Left, userId: string): Promise<void> {
+  await clearGrace(left.roomId, userId);
+  // The room lock orders a sale racing this: one that locks first sells; one that locks after sees the room closed.
+  if (left.closed) await dropAuction(left.roomId);
+  // After the commit: a sweep that claims the break first finds no running game, and starts nothing.
+  if (left.ended) await redis.zrem(TURN_STARTS_KEY, left.roomId);
+}
+
+/** leaveRoom inside the caller's transaction, for a ban. The caller runs afterLeave after the commit. */
+export async function leaveRoomIn(tx: Tx, userId: string, roomId?: string): Promise<Left | null> {
   const [seat] = await tx
     .update(roomMembers)
     .set({ leftAt: sql`now()` })
@@ -264,9 +274,11 @@ export async function leaveRoomIn(tx: Tx, userId: string, roomId?: string): Prom
       await tx.update(rooms).set({ masterId: heir.userId }).where(eq(rooms.id, seat.roomId));
       await clearMute(seat.roomId, heir.userId); // a room master can't be muted
     }
-    return { roomId: seat.roomId, closed: false };
+    // Under the lock, with this seat already freed: the leaver no longer counts as active.
+    return { roomId: seat.roomId, closed: false, ended: await endIfTooFewActive(tx, seat.roomId) };
   }
 
   await tx.update(rooms).set({ closedAt: sql`now()` }).where(eq(rooms.id, seat.roomId));
-  return { roomId: seat.roomId, closed: true };
+  await abandonGame(tx, seat.roomId);
+  return { roomId: seat.roomId, closed: true, ended: false };
 }

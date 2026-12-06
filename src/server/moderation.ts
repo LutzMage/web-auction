@@ -2,9 +2,9 @@ import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { roomBans, roomMembers, rooms } from "@/db/schema";
 import type { ModerationError } from "@/lib/events";
-import { clearGrace } from "./grace";
+import { banFromGame } from "./game";
 import { clearMute, startMute } from "./mute";
-import { isBanned, leaveRoomIn, type Tx } from "./rooms";
+import { afterLeave, isBanned, leaveRoomIn, type Tx } from "./rooms";
 
 export type ModerationResult = { ok: true; roomId: string } | { ok: false; error: ModerationError };
 type TargetCheck = (roomId: string, userId: string, tx: Tx) => Promise<boolean>;
@@ -73,13 +73,16 @@ export function unmuteMember(callerId: string, targetId: string): Promise<Modera
  * The caller then tells the room and takes the player's tabs out of it, as after a Leave.
  */
 export async function banMember(callerId: string, targetId: string): Promise<ModerationResult> {
+  let left: Awaited<ReturnType<typeof leaveRoomIn>> = null;
   const banned = await asMaster(callerId, targetId, async (tx, roomId) => {
     await tx.insert(roomBans).values({ roomId, userId: targetId, bannedBy: callerId }).onConflictDoNothing();
+    // Before the leave, so its end rule and the ranking already leave them out. Their cards stay sold.
+    await banFromGame(tx, roomId, targetId);
     // Same transaction and lock as the ban: a join by the target sees either their seat (and changes
     // nothing) or, once this commits, the ban.
-    await leaveRoomIn(tx, targetId, roomId);
+    left = await leaveRoomIn(tx, targetId, roomId);
   });
-  if (banned.ok) await clearGrace(banned.roomId, targetId); // as leaveRoom does, after the commit
+  if (left) await afterLeave(left, targetId); // as leaveRoom does, after the commit
   return banned;
 }
 

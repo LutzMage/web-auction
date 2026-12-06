@@ -41,13 +41,13 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 3: Leaving, bans, late arrivals and restarts
 
-- [ ] **backend:** Watchers, coming back to a seat, a ban out of the ranking, the end rule after a leave or ban during a break, and an abandoned game.
-- [ ] **backend:** Tests: each of those, a leave during an auction that ends the game at the sale, a restart during a turn and during a break.
-- [ ] **frontend:** The "Watching" tag and its line, and banned players out of the results.
-- [ ] **frontend:** Keyboard use and 360px for every new control and for the results.
-- [ ] **frontend:** End-to-end test: a player who joins during a game watches, then plays the next one.
-- [ ] **qa:** Run the gates.
-- [ ] **user:** Check AC-09, AC-10, AC-11, AC-12 and AC-14 by hand.
+- [x] **backend:** Watchers, coming back to a seat, a ban out of the ranking, the end rule after a leave or ban during a break, and an abandoned game.
+- [x] **backend:** Tests: each of those, a leave during an auction that ends the game at the sale, a restart during a turn and during a break.
+- [x] **frontend:** The "Watching" tag and its line, and banned players out of the results.
+- [x] **frontend:** Keyboard use and 360px for every new control and for the results.
+- [x] **frontend:** End-to-end test: a player who joins during a game watches, then plays the next one.
+- [x] **qa:** Run the gates.
+- [x] **user:** Check AC-09, AC-10, AC-11, AC-12 and AC-14 by hand.
 
 ## Phase 4: Documentation
 
@@ -75,10 +75,10 @@ Only the user checks these. Use three players (Hosty, Ana and Bruno), each in th
 - [x] AC-06: Out of money
 - [x] AC-07: The end and the ranking
 - [x] AC-08: Results after a reload and a restart
-- [ ] AC-09: A restart during a turn and a break
-- [ ] AC-10: Joining during a game
-- [ ] AC-11: Leaving and coming back
-- [ ] AC-12: A ban during a game
+- [x] AC-09: A restart during a turn and a break
+- [x] AC-10: Joining during a game
+- [x] AC-11: Leaving and coming back
+- [x] AC-12: A ban during a game
 - [x] AC-13: A second game starts fresh
-- [ ] AC-14: Keyboard only, and 360px wide
+- [x] AC-14: Keyboard only, and 360px wide
 - [ ] **user:** Commit the work. The lead then sets the spec to `Done`.

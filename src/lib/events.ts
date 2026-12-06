@@ -81,7 +81,7 @@ export type GameResult = {
 /**
  * The room's game, in game:state and the snapshot. Times are ms since the epoch on the server's clock, as in
  * AuctionState: keep offset = serverNow - Date.now() when it arrives.
- * - none: no game has finished or runs in this room.
+ * - none: no game has finished or runs in this room, or its last game was abandoned (the room closed mid-game).
  * - running: `turn` is the turn being played (1 first), or during a break the one that just ended. `cardsLeft`:
  *   cards not sold in this game, the one up for auction included (34 on turn 1). `breakEndsAt`: during a break,
  *   when the next turn starts by itself; null during a turn.
