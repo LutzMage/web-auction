@@ -5,24 +5,26 @@ import { io as connectClient, type Socket } from "socket.io-client";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { items, roomWallets, sales, users } from "@/db/schema";
+import { gamePlayers, games, items, sales, users } from "@/db/schema";
 import type {
   AuctionState,
   ChatMessage,
   ClientToServerEvents,
   EnterReply,
+  GameState,
   Member,
   RoomPeople,
   ServerToClientEvents,
 } from "@/lib/events";
 import { redis } from "@/lib/redis";
-import { AUCTION_ENDS_KEY, auctionKey } from "./auction";
+import { AUCTION_ENDS_KEY, auctionKey, TURN_STARTS_KEY } from "./auction";
 import { sendMessage } from "./chat";
+import { startGame } from "./game";
 import { clearGrace, GRACE_KEY, GRACE_MS, startGrace } from "./grace";
 import type { AppServer } from "./io";
 import { muteMember } from "./moderation";
 import { mutesOf, MUTE_MS } from "./mute";
-import { freeSeat, registerRoomHandlers, seedGrace, sweepAuctions, sweepGrace } from "./presence";
+import { freeSeat, registerRoomHandlers, seedGrace, sweepGames, sweepGrace } from "./presence";
 import { createRoom, currentSeat, getOpenRoom, isBanned, joinRoom, leaveRoom } from "./rooms";
 
 // Wrapped so a test can run the sweep or a reconnect inside one of the race windows, deterministically.
@@ -135,12 +137,13 @@ describe("room:enter", () => {
       snapshot: {
         code,
         members: [
-          { userId: master, name: "player", isMaster: true, online: true, mutedUntil: null, money: 500, items: 0 },
-          { userId: others[0], name: "player", isMaster: false, online: false, mutedUntil: null, money: 500, items: 0 },
+          { userId: master, name: "player", isMaster: true, online: true, mutedUntil: null, money: null, points: null, families: null, status: null },
+          { userId: others[0], name: "player", isMaster: false, online: false, mutedUntil: null, money: null, points: null, families: null, status: null },
         ],
         bans: [],
         messages: [],
         auction: { status: "none" },
+        game: { status: "none" },
       },
     });
     expect(await deadline(roomId, master)).toBeNull();
@@ -158,15 +161,19 @@ describe("room:enter", () => {
     ]);
   });
 
-  test("the snapshot and room:members carry each member's money and items", async () => {
+  test("the snapshot and room:members carry each member's money and cards in the game", async () => {
     const { code, roomId, master, others } = await newRoom(2);
-    await db.update(roomWallets).set({ money: 460 }).where(and(eq(roomWallets.roomId, roomId), eq(roomWallets.userId, others[0])));
-    const [item] = await db.select({ id: items.id }).from(items).limit(1); // seeded by migration 0005
-    await db.insert(sales).values({ id: crypto.randomUUID(), roomId, itemId: item.id, buyerId: others[0], markedId: master, price: 40 });
-    const wallets = (members: Member[]) => members.map((m) => [m.userId, m.money, m.items]);
+    await startGame(master);
+    const [game] = await db.select({ id: games.id }).from(games).where(eq(games.roomId, roomId));
+    await db.update(gamePlayers).set({ money: 460 }).where(and(eq(gamePlayers.gameId, game.id), eq(gamePlayers.userId, others[0])));
+    const [item] = await db.select().from(items).limit(1); // seeded by migration 0005
+    await db
+      .insert(sales)
+      .values({ id: crypto.randomUUID(), gameId: game.id, roomId, itemId: item.id, buyerId: others[0], markedId: master, price: 40 });
+    const wallets = (members: Member[]) => members.map((m) => [m.userId, m.money, m.points, m.families, m.status]);
     const expected = [
-      [master, 500, 0],
-      [others[0], 460, 1],
+      [master, 800, 0, [], "playing"],
+      [others[0], 460, item.points, [{ family: item.family, count: 1, bonus: 0 }], "playing"],
     ];
 
     const { client: first, reply } = await enter(master, code);
@@ -276,7 +283,7 @@ describe("leaving", () => {
     await enterSeenBy(first, others[0], code); // a second tab
 
     const update = nextMembers(first);
-    expect(await freeSeat(io, others[0])).toEqual({ roomId, closed: false });
+    expect(await freeSeat(io, others[0])).toEqual({ roomId, closed: false, ended: false });
     expect(presence(await update)).toEqual([[master, true]]);
     expect(await inSocketRoom(roomId)).toEqual([master]);
     expect(await deadline(roomId, others[0])).toBeNull();
@@ -537,80 +544,217 @@ describe("room:ban and room:unban", () => {
   });
 });
 
-describe("auctions", () => {
+describe("games", () => {
   const nextAuction = (client: Client) => new Promise<AuctionState>((resolve) => client.once("auction:state", resolve));
+  const nextGame = (client: Client) => new Promise<GameState>((resolve) => client.once("game:state", resolve));
+  // One whole broadcast of the game (game:state, auction:state, room:members, in that order). Awaiting all three
+  // leaves none of it in flight to the tab, where a listener added next would catch a stale event.
+  const nextPlay = (client: Client) => Promise.all([nextGame(client), nextAuction(client), nextMembers(client)]);
 
   /** A room of 2 with both players' tabs in it, and each tab having seen the other arrive. */
-  async function auctionRoom() {
+  async function gameRoom() {
     const { code, roomId, master, others } = await newRoom(2);
     const { client: hosty } = await enter(master, code);
     const { client: ana } = await enterSeenBy(hosty, others[0], code);
     return { code, roomId, master, ana: others[0], tabs: { hosty, ana } };
   }
 
-  test("auction:start opens the auction for the whole room, and the snapshot carries it", async () => {
-    const { code, master, tabs } = await auctionRoom();
+  /** Starts a game from the room master's tab, and returns turn 1's auction once both tabs have the whole start. */
+  async function started(tabs: { hosty: Client; ana: Client }) {
+    const opened = [nextPlay(tabs.hosty), nextPlay(tabs.ana)];
+    expect(await tabs.hosty.emitWithAck("game:start")).toEqual({ ok: true });
+    const [, [, auction]] = await Promise.all(opened);
+    if (auction.status !== "running") throw new Error("not running");
+    return auction;
+  }
+
+  /** As if the server had been down past the turn's end: only Redis kept the auction, with its end behind us. */
+  async function endTurnInThePast(roomId: string) {
+    const ended = Date.now() - 1_000;
+    await redis.hset(auctionKey(roomId), "endsAt", ended);
+    await redis.zadd(AUCTION_ENDS_KEY, ended, roomId);
+  }
+
+  test("game:start starts turn 1 for the whole room, with $800 each, and the snapshot carries the game", async () => {
+    const { code, master, ana, tabs } = await gameRoom();
     const before = Date.now();
-    const states = [nextAuction(tabs.hosty), nextAuction(tabs.ana)];
-    expect(await tabs.hosty.emitWithAck("auction:start")).toEqual({ ok: true });
+    const gameStates = [nextGame(tabs.hosty), nextGame(tabs.ana)];
+    const auctions = [nextAuction(tabs.hosty), nextAuction(tabs.ana)];
+    const people = nextMembers(tabs.ana);
+    expect(await tabs.hosty.emitWithAck("game:start")).toEqual({ ok: true });
 
-    const [forHosty, forAna] = await Promise.all(states);
-    expect(forAna).toEqual(forHosty);
-    if (forHosty.status !== "running") throw new Error("not running");
-    // No offer until someone makes one: the marked player's forced bid applies only at the end.
-    expect(forHosty).toMatchObject({ offer: null, bidder: null });
+    const [game] = await Promise.all(gameStates);
+    expect(game).toMatchObject({ status: "running", turn: 1, cardsLeft: 34, breakEndsAt: null });
+    const [auction, forAna] = await Promise.all(auctions);
+    expect(forAna).toEqual(auction);
+    if (auction.status !== "running") throw new Error("not running");
+    expect(auction).toMatchObject({ offer: null, bidder: null });
     // 10 seconds from the start; serverNow is stamped when the state is sent, just after.
-    expect(forHosty.serverNow).toBeGreaterThanOrEqual(before);
-    expect(forHosty.endsAt - forHosty.serverNow).toBeGreaterThan(9_000);
-    expect(forHosty.endsAt - forHosty.serverNow).toBeLessThanOrEqual(10_000);
+    expect(auction.serverNow).toBeGreaterThanOrEqual(before);
+    expect(auction.endsAt - auction.serverNow).toBeGreaterThan(9_000);
+    expect(auction.endsAt - auction.serverNow).toBeLessThanOrEqual(10_000);
+    expect((await people).map((m) => [m.userId, m.money, m.points, m.families, m.status])).toEqual([
+      [master, 800, 0, [], "playing"],
+      [ana, 800, 0, [], "playing"],
+    ]);
 
-    // A tab that enters now gets the same auction in its snapshot.
+    // A tab that enters now gets the same game and auction in its snapshot.
     const seen = nextMembers(tabs.ana);
     const { reply } = await enter(master, code);
     await seen;
-    expect(reply.ok && reply.snapshot.auction).toMatchObject({
-      status: "running",
-      id: forHosty.id,
-      offer: null,
-      bidder: null,
-      endsAt: forHosty.endsAt,
-    });
+    expect(reply.ok && reply.snapshot.game).toMatchObject({ status: "running", id: game.status === "running" && game.id, turn: 1 });
+    expect(reply.ok && reply.snapshot.auction).toMatchObject({ status: "running", id: auction.id, endsAt: auction.endsAt });
   });
 
-  test("a refused start answers only the caller", async () => {
-    const { tabs } = await auctionRoom();
+  test("a refused game:start or game:next answers only the caller", async () => {
+    const { tabs } = await gameRoom();
     let broadcast = false;
-    tabs.hosty.once("auction:state", () => (broadcast = true));
-    expect(await tabs.ana.emitWithAck("auction:start")).toEqual({ ok: false, error: "not_master" });
+    tabs.hosty.once("game:state", () => (broadcast = true));
+    expect(await tabs.ana.emitWithAck("game:start")).toEqual({ ok: false, error: "not_master" });
+    expect(await tabs.ana.emitWithAck("game:next")).toEqual({ ok: false, error: "not_master" });
+    expect(await tabs.hosty.emitWithAck("game:next")).toEqual({ ok: false, error: "no_break" });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(broadcast).toBe(false);
   });
 
-  test("an auction whose end passed while the server was down closes on the first sweep, and the room hears it", async () => {
-    const { roomId, tabs } = await auctionRoom();
-    const opened = nextAuction(tabs.ana);
-    await tabs.hosty.emitWithAck("auction:start");
-    const auction = await opened;
-    if (auction.status !== "running") throw new Error("not running");
-
-    // As if the server had been down past the end: only Redis kept the auction, with its end behind us.
-    const ended = Date.now() - 1_000;
-    await redis.hset(auctionKey(roomId), "endsAt", ended);
-    await redis.zadd(AUCTION_ENDS_KEY, ended, roomId);
+  test("a turn whose end passed while the server was down closes on the first sweep, and the room hears the sale and the break", async () => {
+    const { roomId, tabs } = await gameRoom();
+    const auction = await started(tabs);
+    await endTurnInThePast(roomId);
 
     const sold = [nextAuction(tabs.hosty), nextAuction(tabs.ana)];
+    const brk = nextGame(tabs.ana);
     const members = nextMembers(tabs.ana);
-    await sweepAuctions(io);
+    const before = Date.now();
+    await sweepGames(io);
     for (const state of await Promise.all(sold)) {
       // No offer was made: the marked player's forced bid buys at the starting price.
       expect(state).toEqual({ status: "sold", id: auction.id, item: auction.item, buyer: auction.marked, price: auction.item.startingPrice });
     }
+    const game = await brk;
+    if (game.status !== "running" || game.breakEndsAt === null) throw new Error("no break");
+    expect(game).toMatchObject({ turn: 1, cardsLeft: 33 });
+    expect(game.breakEndsAt - before).toBeGreaterThanOrEqual(30_000);
+    expect(game.breakEndsAt - Date.now()).toBeLessThanOrEqual(30_000);
     const buyer = (await members).find((m) => m.userId === auction.marked.userId);
-    expect(buyer).toMatchObject({ money: 500 - auction.item.startingPrice, items: 1 });
+    expect(buyer).toMatchObject({ money: 800 - auction.item.startingPrice, families: [{ family: auction.item.family, count: 1, bonus: 0 }] });
+  });
+
+  test("a break that ended while the server was down starts its turn on the first sweep", async () => {
+    const { roomId, tabs } = await gameRoom();
+    await started(tabs);
+    await endTurnInThePast(roomId);
+    const brk = [nextPlay(tabs.hosty), nextPlay(tabs.ana)];
+    await sweepGames(io);
+    await Promise.all(brk);
+
+    await redis.zadd(TURN_STARTS_KEY, Date.now() - 1_000, roomId); // the break's end behind us too
+    const turn2 = [nextGame(tabs.hosty), nextAuction(tabs.hosty)] as const;
+    await sweepGames(io);
+    const [game, auction] = await Promise.all(turn2);
+    expect(game).toMatchObject({ status: "running", turn: 2, cardsLeft: 33, breakEndsAt: null });
+    expect(auction).toMatchObject({ status: "running", offer: null });
+    expect(await redis.zscore(TURN_STARTS_KEY, roomId)).toBeNull();
+  });
+
+  test("game:next starts the next turn for the whole room", async () => {
+    const { roomId, tabs } = await gameRoom();
+    await started(tabs);
+    await endTurnInThePast(roomId);
+    const brk = [nextPlay(tabs.hosty), nextPlay(tabs.ana)];
+    await sweepGames(io);
+    await Promise.all(brk);
+
+    const turn2 = [nextGame(tabs.ana), nextAuction(tabs.ana)] as const;
+    expect(await tabs.hosty.emitWithAck("game:next")).toEqual({ ok: true });
+    const [game, auction] = await Promise.all(turn2);
+    expect(game).toMatchObject({ status: "running", turn: 2, breakEndsAt: null });
+    expect(auction).toMatchObject({ status: "running", offer: null });
+  });
+
+  test("the sale that ends the game sends the room its results, and a tab entering later gets them too", async () => {
+    const { code, roomId, master, ana, tabs } = await gameRoom();
+    const auction = await started(tabs);
+    const [game] = await db.select({ id: games.id }).from(games).where(eq(games.roomId, roomId));
+    // The player who isn't marked can't pay any card: after the forced sale, only one player can play.
+    const other = auction.marked.userId === master ? ana : master;
+    await db.update(gamePlayers).set({ money: 0 }).where(and(eq(gamePlayers.gameId, game.id), eq(gamePlayers.userId, other)));
+    await endTurnInThePast(roomId);
+
+    const ended = [nextPlay(tabs.hosty), nextPlay(tabs.ana)];
+    await sweepGames(io);
+    for (const [state, sold, members] of await Promise.all(ended)) {
+      expect(state).toMatchObject({
+        status: "finished",
+        id: game.id,
+        results: [
+          { userId: auction.marked.userId, place: 1, money: 800 - auction.item.startingPrice, families: [{ family: auction.item.family, count: 1, bonus: 0 }] },
+          { userId: other, place: 2, points: 0, money: 0, families: [] },
+        ],
+      });
+      expect(sold).toMatchObject({ status: "sold", id: auction.id });
+      expect(members.map((m) => m.status)).toEqual([null, null]); // no game runs
+    }
+    expect(await redis.zscore(TURN_STARTS_KEY, roomId)).toBeNull(); // no break after the last sale
+
+    const seen = nextMembers(tabs.ana);
+    const { reply } = await enter(master, code);
+    await seen;
+    expect(reply.ok && reply.snapshot.game).toMatchObject({ status: "finished", id: game.id, results: [{ place: 1 }, { place: 2 }] });
+  });
+
+  test("after a restart, a turn or a break that hasn't ended goes on: the first sweep leaves both alone", async () => {
+    const { roomId, ana, tabs } = await gameRoom();
+    const auction = await started(tabs);
+    // Nothing lives in memory: a new process finds the same Redis and database, and its first pass runs now.
+    await sweepGames(io);
+    expect(await redis.hget(auctionKey(roomId), "id")).toBe(auction.id);
+    const bid = [nextAuction(tabs.hosty), nextAuction(tabs.ana)];
+    const amount = auction.item.startingPrice;
+    const by = auction.marked.userId === ana ? tabs.ana : tabs.hosty;
+    expect(await by.emitWithAck("auction:bid", { amount })).toEqual({ ok: true });
+    await Promise.all(bid);
+
+    await endTurnInThePast(roomId);
+    const brk = [nextPlay(tabs.hosty), nextPlay(tabs.ana)];
+    await sweepGames(io);
+    await Promise.all(brk);
+    const breakEnd = await redis.zscore(TURN_STARTS_KEY, roomId);
+    expect(breakEnd).not.toBeNull();
+    await sweepGames(io);
+    expect(await redis.zscore(TURN_STARTS_KEY, roomId)).toBe(breakEnd);
+    expect(await redis.exists(auctionKey(roomId))).toBe(0);
+  });
+
+  test("a seat freed by the grace sweep during a break ends the game, and the room hears game:state, auction:state and room:members", async () => {
+    const { roomId, master, ana, tabs } = await gameRoom();
+    await started(tabs);
+    await endTurnInThePast(roomId);
+    const brk = [nextPlay(tabs.hosty), nextPlay(tabs.ana)];
+    await sweepGames(io);
+    await Promise.all(brk);
+
+    const away = nextMembers(tabs.hosty);
+    tabs.ana.disconnect();
+    await away;
+    await expireGrace(roomId, ana);
+    const order: string[] = [];
+    for (const event of ["game:state", "auction:state", "room:members"] as const) tabs.hosty.once(event, () => order.push(event));
+    const ended = nextPlay(tabs.hosty);
+    await sweepGrace(io);
+    const [game, sold, members] = await ended;
+
+    expect(order).toEqual(["game:state", "auction:state", "room:members"]);
+    expect(game).toMatchObject({ status: "finished" });
+    // Ana left, but played: she's ranked.
+    expect(game.status === "finished" && game.results.map((r) => r.userId).sort()).toEqual([master, ana].sort());
+    expect(sold).toMatchObject({ status: "sold" });
+    expect(members.map((m) => [m.userId, m.status])).toEqual([[master, null]]);
+    expect(await redis.zscore(TURN_STARTS_KEY, roomId)).toBeNull();
   });
 
   test("auction:bid refuses an amount that isn't a positive whole number", async () => {
-    const { tabs } = await auctionRoom();
+    const { tabs } = await gameRoom();
     for (const payload of [{ amount: 0 }, { amount: -5 }, { amount: 1.5 }, { amount: "100" }, {}, null]) {
       // Not the contract's payload type: this is what a hand-written client could send.
       expect(await tabs.ana.emitWithAck("auction:bid", payload as never)).toEqual({ ok: false, error: "invalid" });
@@ -618,11 +762,8 @@ describe("auctions", () => {
   });
 
   test("an accepted offer reaches the whole room; a refused one only the bidder", async () => {
-    const { ana, tabs } = await auctionRoom();
-    const opened = nextAuction(tabs.ana);
-    await tabs.hosty.emitWithAck("auction:start");
-    const auction = await opened;
-    if (auction.status !== "running") throw new Error("not running");
+    const { ana, tabs } = await gameRoom();
+    const auction = await started(tabs);
     const price = auction.item.startingPrice;
 
     const states = [nextAuction(tabs.hosty), nextAuction(tabs.ana)];

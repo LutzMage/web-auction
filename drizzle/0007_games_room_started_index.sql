@@ -1,0 +1,1 @@
+CREATE INDEX "games_room_started_idx" ON "games" USING btree ("room_id","started_at");

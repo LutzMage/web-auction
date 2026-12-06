@@ -12,6 +12,8 @@ export function bidReason(reply: AuctionBidReply, holder?: { offer: number; name
       return "That isn't a valid amount. Write a whole number of dollars, like 150.";
     case "no_seat":
       return "You no longer have a seat in this room.";
+    case "not_playing":
+      return "You're not playing in this game.";
     case "no_auction":
       return "There's no auction running.";
     case "ended":

@@ -1,14 +1,24 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, ne } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { describe, expect, test, vi } from "vitest";
 import { db } from "@/db";
-import { items, rooms, roomWallets, sales, users } from "@/db/schema";
+import { gamePlayers, games, items, rooms, sales, users } from "@/db/schema";
 import { redis } from "@/lib/redis";
-import { AUCTION_ENDS_KEY, AUCTION_MS, auctionKey, auctionState, closeAuction, placeBid, startAuction } from "./auction";
+import {
+  AUCTION_ENDS_KEY,
+  AUCTION_MS,
+  auctionKey,
+  auctionState,
+  BREAK_MS,
+  closeAuction,
+  placeBid,
+  TURN_STARTS_KEY,
+} from "./auction";
+import { nextTurn, startGame } from "./game";
 import { banMember, muteMember } from "./moderation";
 import { createRoom, joinRoom, leaveRoom, seatedMembers } from "./rooms";
 
-// Every test signs up its own players and rooms. Items are the 34 seeded by migration 0005, shared by all rooms.
+// Every test signs up its own players and rooms. Items are the 34 seeded by migration 0005, shared by all games.
 async function newPlayers(count: number) {
   const rows = await db
     .insert(users)
@@ -17,29 +27,42 @@ async function newPlayers(count: number) {
   return rows.map((r) => r.id);
 }
 
-/** A room with `seated` players in seat order, the room master first. */
-async function newRoom(seated = 2) {
+/** A room with `seated` players in seat order, the room master first, and a game started at `now`: turn 1 runs. */
+async function newGame(seated = 2, now = Date.now()) {
   const players = await newPlayers(seated);
   const created = await createRoom(players[0]);
   if (!created.ok) throw new Error("setup: createRoom failed");
   for (const id of players.slice(1)) await joinRoom(id, created.code);
-  return { roomId: created.roomId, code: created.code, master: players[0], players };
+  const roomId = created.roomId;
+  expect(await startGame(players[0], now)).toEqual({ ok: true, roomId });
+  const [game] = await db.select({ id: games.id }).from(games).where(and(eq(games.roomId, roomId), eq(games.status, "running")));
+  return { roomId, code: created.code, gameId: game.id, master: players[0], players, now };
 }
 
-const setMoney = (roomId: string, userIds: string[], money: number) =>
-  Promise.all(
-    userIds.map((userId) =>
-      db.update(roomWallets).set({ money }).where(and(eq(roomWallets.roomId, roomId), eq(roomWallets.userId, userId))),
-    ),
-  );
+const setMoney = (gameId: string, userIds: string[], money: number) =>
+  db
+    .update(gamePlayers)
+    .set({ money })
+    .where(and(eq(gamePlayers.gameId, gameId), sql`${gamePlayers.userId} IN ${userIds}`));
+const moneyOf = (gameId: string, userId: string) =>
+  db
+    .select({ money: gamePlayers.money })
+    .from(gamePlayers)
+    .where(and(eq(gamePlayers.gameId, gameId), eq(gamePlayers.userId, userId)))
+    .then(([p]) => p.money);
 
-/** Records sales of these items in the room, as if earlier auctions had sold them. */
-const sell = (roomId: string, buyerId: string, itemIds: string[]) =>
-  db.insert(sales).values(itemIds.map((itemId) => ({ id: randomUUID(), roomId, itemId, buyerId, markedId: buyerId, price: 1 })));
+/** Records sales of these items in the game, as if earlier turns had sold them. */
+const sell = (gameId: string, roomId: string, buyerId: string, itemIds: string[]) =>
+  db.insert(sales).values(itemIds.map((itemId) => ({ id: randomUUID(), gameId, roomId, itemId, buyerId, markedId: buyerId, price: 1 })));
 
-const allItems = () => db.select().from(items).orderBy(asc(items.startingPrice), asc(items.id));
-const salesIn = (roomId: string) => db.select().from(sales).where(eq(sales.roomId, roomId));
-const moneyAndItems = async (roomId: string) => (await seatedMembers(roomId)).map((m) => [m.userId, m.money, m.items]);
+const unsoldIn = (gameId: string) =>
+  db
+    .select()
+    .from(items)
+    .where(sql`${items.id} NOT IN (SELECT item_id FROM sales WHERE game_id = ${gameId})`)
+    .orderBy(asc(items.startingPrice), asc(items.id));
+const salesIn = (gameId: string) => db.select().from(sales).where(eq(sales.gameId, gameId));
+const moneyAndCards = async (roomId: string) => (await seatedMembers(roomId)).map((m) => [m.userId, m.money, m.families]);
 
 async function running(roomId: string, now = Date.now()) {
   const state = await auctionState(roomId, now);
@@ -47,22 +70,26 @@ async function running(roomId: string, now = Date.now()) {
   return state;
 }
 
-/** Starts an auction at `now`, lets its countdown run out, and closes it. Returns who was marked. */
-async function runAuction(callerId: string, roomId: string, now: number) {
-  expect(await startAuction(callerId, now)).toEqual({ ok: true, roomId });
-  const { marked } = await running(roomId, now);
-  expect(await closeAuction(roomId, now + AUCTION_MS)).toBe(true);
-  return marked.userId;
+/** Lets the running turn's countdown run out and closes it at its end time. Returns who was marked, and when. */
+async function finishTurn(roomId: string) {
+  const { marked, endsAt } = await running(roomId);
+  expect(await closeAuction(roomId, endsAt)).toBe(true);
+  return { marked: marked.userId, t: endsAt };
+}
+
+/** Ends the break with Next card and returns who the new turn marks. */
+async function next(master: string, roomId: string, t: number) {
+  expect(await nextTurn(master, t + 1)).toEqual({ ok: true, roomId });
+  return (await running(roomId)).marked.userId;
 }
 
 /** The player seated after `userId`, wrapping from the last seat to the first. */
 const after = (players: string[], userId: string) => players[(players.indexOf(userId) + 1) % players.length];
 
-describe("startAuction", () => {
-  test("a new auction has an item, a marked player, no offer yet, and 10 seconds on the clock", async () => {
-    const { roomId, master, players } = await newRoom(2);
+describe("a turn", () => {
+  test("has a card, a marked player, no offer yet, and 10 seconds on the clock", async () => {
     const now = Date.now();
-    expect(await startAuction(master, now)).toEqual({ ok: true, roomId });
+    const { roomId, players } = await newGame(2, now);
 
     const state = await running(roomId, now);
     const [item] = await db.select().from(items).where(eq(items.id, state.item.id));
@@ -81,236 +108,168 @@ describe("startAuction", () => {
     expect(Number(await redis.zscore(AUCTION_ENDS_KEY, roomId))).toBe(now + AUCTION_MS);
   });
 
-  test("only the room master can start, and a player without a seat can't", async () => {
-    const { master, players } = await newRoom(2);
-    const [stranger] = await newPlayers(1);
-    expect(await startAuction(players[1])).toEqual({ ok: false, error: "not_master" });
-    expect(await startAuction(stranger)).toEqual({ ok: false, error: "not_master" });
-    expect(await startAuction(master)).toMatchObject({ ok: true });
-  });
-
-  test("needs 2 seated players", async () => {
-    const { master } = await newRoom(1);
-    expect(await startAuction(master)).toEqual({ ok: false, error: "too_few_players" });
-  });
-
-  test("a running auction refuses another start, checked before the seat count", async () => {
-    const { roomId, master, players } = await newRoom(2);
-    expect(await startAuction(master)).toMatchObject({ ok: true });
-    const { id } = await running(roomId);
-
-    await leaveRoom(players[1]); // the auction goes on with one player seated
-    expect(await startAuction(master)).toEqual({ ok: false, error: "running" });
-    expect((await running(roomId)).id).toBe(id);
-  });
-
-  test("no_items once every item is sold in the room", async () => {
-    const { roomId, master } = await newRoom(2);
-    await sell(roomId, master, (await allItems()).map((i) => i.id));
-    expect(await startAuction(master)).toEqual({ ok: false, error: "no_items" });
-    expect(await auctionState(roomId)).toMatchObject({ status: "sold" });
-  });
-
-  test("nobody_can_pay when no seated player has the starting price of any item left", async () => {
-    const { roomId, master, players } = await newRoom(2);
-    const [cheapest] = await allItems();
-    await setMoney(roomId, players, cheapest.startingPrice - 1);
-    expect(await startAuction(master)).toEqual({ ok: false, error: "nobody_can_pay" });
-    expect(await redis.exists(auctionKey(roomId))).toBe(0);
-  });
-
-  test("picks only an item not sold in the room that a seated player can pay", async () => {
-    const { roomId, master, players } = await newRoom(2);
-    const all = await allItems();
-    const cheap = all[0];
-    const dear = all.at(-1)!;
+  test("picks only a card unsold in the game that a seated player can pay", async () => {
+    const { roomId, gameId, master, players } = await newGame(2);
+    const [outsider] = await newPlayers(1); // buys the other cards, so the players stay under 4 cards
+    const { t } = await finishTurn(roomId);
+    const unsold = await unsoldIn(gameId);
+    const cheap = unsold[0];
+    const dear = unsold.at(-1)!;
     expect(dear.startingPrice).toBeGreaterThan(cheap.startingPrice);
-    // Two items left: the cheapest and the dearest. Nobody can pay the dearest.
-    await sell(roomId, master, all.filter((i) => i !== cheap && i !== dear).map((i) => i.id));
-    await setMoney(roomId, players, dear.startingPrice - 1);
+    // Two cards left: the cheapest and the dearest. Nobody can pay the dearest.
+    await sell(gameId, roomId, outsider, unsold.filter((i) => i !== cheap && i !== dear).map((i) => i.id));
+    await setMoney(gameId, players, dear.startingPrice - 1);
 
-    expect(await startAuction(master)).toMatchObject({ ok: true });
+    await next(master, roomId, t);
     expect((await running(roomId)).item.id).toBe(cheap.id);
-  });
-
-  test("two starts at the same moment open one auction", async () => {
-    for (let i = 0; i < 5; i++) {
-      const { roomId, master } = await newRoom(2);
-      const results = await Promise.all([startAuction(master), startAuction(master)]);
-      expect(results).toEqual(expect.arrayContaining([{ ok: true, roomId }, { ok: false, error: "running" }]));
-      expect(await redis.zscore(AUCTION_ENDS_KEY, roomId)).not.toBeNull();
-    }
   });
 });
 
 describe("the mark", () => {
-  test("the first auction marks a random seated player", async () => {
+  test("the first turn marks a random seated player", async () => {
     const seats = new Set<number>();
-    // 2 players per room, 20 rooms: both seats get the first mark unless the draw is broken (odds 2^-19).
+    // 2 players per game, 20 games: both seats get the first mark unless the draw is broken (odds 2^-19).
     for (let i = 0; i < 20; i++) {
-      const { roomId, master, players } = await newRoom(2);
-      await startAuction(master);
+      const { roomId, players } = await newGame(2);
       seats.add(players.indexOf((await running(roomId)).marked.userId));
     }
     expect(seats).toEqual(new Set([0, 1]));
   });
 
-  test("the first auction marks only a player who can pay", async () => {
-    const { roomId, master, players } = await newRoom(3);
-    await setMoney(roomId, [players[0], players[2]], 0);
-    await startAuction(master);
-    expect((await running(roomId)).marked.userId).toBe(players[1]);
-  });
-
-  test("then the mark moves in seat order and wraps around (AC-14)", async () => {
-    const { roomId, master, players } = await newRoom(3);
-    const now = Date.now();
+  test("then the mark moves in seat order and wraps around", async () => {
+    const { roomId, master, players } = await newGame(3);
     const marks = [];
-    for (let i = 0; i < 4; i++) marks.push(await runAuction(master, roomId, now + i * AUCTION_MS));
+    for (let i = 0; i < 4; i++) {
+      const { marked, t } = await finishTurn(roomId);
+      marks.push(marked);
+      if (i < 3) await next(master, roomId, t);
+    }
     for (let i = 1; i < 4; i++) expect(marks[i]).toBe(after(players, marks[i - 1]));
   });
 
   test("a player who can't pay is skipped", async () => {
-    const { roomId, master, players } = await newRoom(3);
-    const now = Date.now();
-    const first = await runAuction(master, roomId, now);
+    const { roomId, gameId, master, players } = await newGame(3);
+    const { marked: first, t } = await finishTurn(roomId);
     const broke = after(players, first);
-    await setMoney(roomId, [broke], 0);
-    expect(await runAuction(master, roomId, now + AUCTION_MS)).toBe(after(players, broke));
+    await setMoney(gameId, [broke], 0);
+    expect(await next(master, roomId, t)).toBe(after(players, broke));
   });
 
   test("follows the last sale's marked player, not its buyer", async () => {
-    const { roomId, master, players } = await newRoom(3);
-    const [item] = await allItems();
-    // As if the third seat outbid the marked first seat: after the buyer would wrap to the first seat.
-    await db.insert(sales).values({ id: randomUUID(), roomId, itemId: item.id, buyerId: players[2], markedId: players[0], price: item.startingPrice });
-    expect(await startAuction(master)).toMatchObject({ ok: true });
-    expect((await running(roomId)).marked.userId).toBe(players[1]);
+    const { roomId, gameId, master, players } = await newGame(3);
+    const { t } = await finishTurn(roomId);
+    const [item] = await unsoldIn(gameId);
+    // A later sale where the third seat outbid the marked first seat: after the buyer would wrap to the first seat.
+    await db.insert(sales).values({ id: randomUUID(), gameId, roomId, itemId: item.id, buyerId: players[2], markedId: players[0], price: item.startingPrice });
+    expect(await next(master, roomId, t)).toBe(players[1]);
   });
 
   test("a marked player who left keeps their place: the next seat after it is marked", async () => {
-    const { roomId, master, players } = await newRoom(4);
-    const [, , third, fourth] = players;
-    const now = Date.now();
-    // Only the third seat can pay, so the first mark is theirs. Then everyone else has money again.
-    await setMoney(roomId, players.filter((p) => p !== third), 0);
-    expect(await runAuction(master, roomId, now)).toBe(third);
-    await setMoney(roomId, players.filter((p) => p !== third), 500);
+    const { roomId, gameId, master, players } = await newGame(4);
+    const [, second, third, fourth] = players;
+    const turn1 = await finishTurn(roomId);
+    // A later sale that marked the second seat, so turn 2 marks the third.
+    const [item] = await unsoldIn(gameId);
+    await db.insert(sales).values({ id: randomUUID(), gameId, roomId, itemId: item.id, buyerId: second, markedId: second, price: item.startingPrice });
+    expect(await next(master, roomId, turn1.t)).toBe(third);
+    const turn2 = await finishTurn(roomId);
 
     await leaveRoom(third);
-    expect(await runAuction(master, roomId, now + AUCTION_MS)).toBe(fourth);
+    expect(await next(master, roomId, turn2.t)).toBe(fourth);
   });
 });
 
 describe("closeAuction", () => {
-  test("with no offer, the marked player buys at the starting price, once", async () => {
-    const { roomId, master, players } = await newRoom(2);
-    const now = Date.now();
-    await startAuction(master, now);
-    const { id, item, marked } = await running(roomId, now);
+  test("with no offer, the marked player buys at the starting price, once, and the break begins", async () => {
+    const { roomId, gameId, players } = await newGame(2);
+    const { id, item, marked, endsAt } = await running(roomId);
     const other = players.find((p) => p !== marked.userId)!;
 
-    expect(await closeAuction(roomId, now + AUCTION_MS)).toBe(true);
-    expect(await salesIn(roomId)).toEqual([
-      expect.objectContaining({ id, itemId: item.id, buyerId: marked.userId, markedId: marked.userId, price: item.startingPrice }),
+    expect(await closeAuction(roomId, endsAt)).toBe(true);
+    expect(await salesIn(gameId)).toEqual([
+      expect.objectContaining({ id, gameId, roomId, itemId: item.id, buyerId: marked.userId, markedId: marked.userId, price: item.startingPrice }),
     ]);
-    expect(await moneyAndItems(roomId)).toEqual(
-      players.map((p) => (p === other ? [p, 500, 0] : [p, 500 - item.startingPrice, 1])),
+    expect(await moneyAndCards(roomId)).toEqual(
+      players.map((p) => (p === other ? [p, 800, []] : [p, 800 - item.startingPrice, [{ family: item.family, count: 1, bonus: 0 }]])),
     );
-    // The auction left Redis after the commit, and the state is now the sale.
+    // The auction left Redis after the commit, in the same step that started the break.
     expect(await redis.exists(auctionKey(roomId))).toBe(0);
     expect(await redis.zscore(AUCTION_ENDS_KEY, roomId)).toBeNull();
+    expect(Number(await redis.zscore(TURN_STARTS_KEY, roomId))).toBe(endsAt + BREAK_MS);
     expect(await auctionState(roomId)).toEqual({ status: "sold", id, item, buyer: marked, price: item.startingPrice });
   });
 
   test("the forced bid binds a marked player who has left", async () => {
-    const { roomId, master } = await newRoom(3);
-    const now = Date.now();
-    await startAuction(master, now);
-    const { id, item, marked } = await running(roomId, now);
+    const { roomId, gameId } = await newGame(3);
+    const { id, item, marked, endsAt } = await running(roomId);
     await leaveRoom(marked.userId);
 
-    expect(await closeAuction(roomId, now + AUCTION_MS)).toBe(true);
-    expect(await salesIn(roomId)).toEqual([expect.objectContaining({ id, buyerId: marked.userId, price: item.startingPrice })]);
-    const [wallet] = await db
-      .select({ money: roomWallets.money })
-      .from(roomWallets)
-      .where(and(eq(roomWallets.roomId, roomId), eq(roomWallets.userId, marked.userId)));
-    expect(wallet.money).toBe(500 - item.startingPrice);
+    expect(await closeAuction(roomId, endsAt)).toBe(true);
+    expect(await salesIn(gameId)).toEqual([expect.objectContaining({ id, buyerId: marked.userId, price: item.startingPrice })]);
+    expect(await moneyOf(gameId, marked.userId)).toBe(800 - item.startingPrice);
   });
 
   test("nothing closes before the countdown ends", async () => {
-    const { roomId, master } = await newRoom(2);
-    const now = Date.now();
-    await startAuction(master, now);
-    expect(await closeAuction(roomId, now + AUCTION_MS - 1)).toBe(false);
-    expect(await salesIn(roomId)).toEqual([]);
-    expect((await running(roomId)).endsAt).toBe(now + AUCTION_MS);
+    const { roomId, gameId } = await newGame(2);
+    const { endsAt } = await running(roomId);
+    expect(await closeAuction(roomId, endsAt - 1)).toBe(false);
+    expect(await salesIn(gameId)).toEqual([]);
+    expect((await running(roomId)).endsAt).toBe(endsAt);
+    expect(await redis.zscore(TURN_STARTS_KEY, roomId)).toBeNull();
   });
 
   test("two closes at the same moment record one sale", async () => {
-    const { roomId, master } = await newRoom(2);
-    const now = Date.now();
-    await startAuction(master, now);
-    const { item } = await running(roomId, now);
+    const { roomId, gameId } = await newGame(2);
+    const { item, endsAt } = await running(roomId);
 
-    await Promise.all([closeAuction(roomId, now + AUCTION_MS), closeAuction(roomId, now + AUCTION_MS)]);
-    expect(await salesIn(roomId)).toHaveLength(1);
-    expect((await seatedMembers(roomId)).map((m) => m.money).sort((a, b) => a - b)).toEqual([500 - item.startingPrice, 500]);
+    await Promise.all([closeAuction(roomId, endsAt), closeAuction(roomId, endsAt)]);
+    expect(await salesIn(gameId)).toHaveLength(1);
+    expect((await seatedMembers(roomId)).map((m) => m.money).sort((a, b) => a! - b!)).toEqual([800 - item.startingPrice, 800]);
   });
 
   test("closing again after a crash between the commit and Redis changes nothing", async () => {
-    const { roomId, master } = await newRoom(2);
-    const now = Date.now();
-    await startAuction(master, now);
+    const { roomId, gameId } = await newGame(2);
+    const { endsAt } = await running(roomId);
     const saved = await redis.hgetall(auctionKey(roomId));
-    expect(await closeAuction(roomId, now + AUCTION_MS)).toBe(true);
-    const money = await moneyAndItems(roomId);
+    expect(await closeAuction(roomId, endsAt)).toBe(true);
+    const money = await moneyAndCards(roomId);
 
     // The process died after the sale committed and before the auction left Redis.
     await redis.hset(auctionKey(roomId), saved);
-    await redis.zadd(AUCTION_ENDS_KEY, now + AUCTION_MS, roomId);
-    expect(await closeAuction(roomId, now + AUCTION_MS + 5_000)).toBe(true);
-    expect(await salesIn(roomId)).toHaveLength(1);
-    expect(await moneyAndItems(roomId)).toEqual(money);
+    await redis.zadd(AUCTION_ENDS_KEY, endsAt, roomId);
+    await redis.zrem(TURN_STARTS_KEY, roomId);
+    expect(await closeAuction(roomId, endsAt + 5_000)).toBe(true);
+    expect(await salesIn(gameId)).toHaveLength(1);
+    expect(await moneyAndCards(roomId)).toEqual(money);
     expect(await redis.exists(auctionKey(roomId))).toBe(0);
     expect(await redis.zscore(AUCTION_ENDS_KEY, roomId)).toBeNull();
+    expect(Number(await redis.zscore(TURN_STARTS_KEY, roomId))).toBe(endsAt + 5_000 + BREAK_MS); // and the break is back
   });
 
-  test("an auction whose room closes leaves Redis without a sale", async () => {
-    const { roomId, master, players } = await newRoom(2);
-    const now = Date.now();
-    await startAuction(master, now);
+  test("an auction whose room closes leaves Redis without a sale or a break", async () => {
+    const { roomId, gameId, players } = await newGame(2);
+    const { endsAt } = await running(roomId);
     for (const p of players) await leaveRoom(p);
 
     expect(await redis.exists(auctionKey(roomId))).toBe(0);
     expect(await redis.zscore(AUCTION_ENDS_KEY, roomId)).toBeNull();
-    expect(await closeAuction(roomId, now + AUCTION_MS)).toBe(false);
-    expect(await salesIn(roomId)).toEqual([]);
-    const wallets = await db.select({ money: roomWallets.money }).from(roomWallets).where(and(eq(roomWallets.roomId, roomId), ne(roomWallets.money, 500)));
-    expect(wallets).toEqual([]);
+    expect(await closeAuction(roomId, endsAt)).toBe(false);
+    expect(await salesIn(gameId)).toEqual([]);
+    expect(await redis.zscore(TURN_STARTS_KEY, roomId)).toBeNull();
+    for (const p of players) expect(await moneyOf(gameId, p)).toBe(800);
   });
 });
 
 describe("placeBid", () => {
-  /** A room of 3 with a running auction started at `now`, and a bidder who is neither the room master nor marked. */
-  async function biddingRoom() {
-    const room = await newRoom(3);
-    const now = Date.now();
-    await startAuction(room.master, now);
-    const auction = await running(room.roomId, now);
+  /** A game of 3 in turn 1, and a bidder who is neither the room master nor marked. */
+  async function biddingGame() {
+    const game = await newGame(3);
+    const auction = await running(game.roomId, game.now);
     const marked = auction.marked.userId;
-    const bidder = room.players.find((p) => p !== marked && p !== room.master)!;
-    const other = room.players.find((p) => p !== marked && p !== bidder)!; // the master, unless the master is marked
-    return { ...room, now, auction, sp: auction.item.startingPrice, marked, bidder, other };
+    const bidder = game.players.find((p) => p !== marked && p !== game.master)!;
+    const other = game.players.find((p) => p !== marked && p !== bidder)!; // the master, unless the master is marked
+    return { ...game, auction, sp: auction.item.startingPrice, marked, bidder, other };
   }
-
-  const walletOf = (roomId: string, userId: string) =>
-    db
-      .select({ money: roomWallets.money })
-      .from(roomWallets)
-      .where(and(eq(roomWallets.roomId, roomId), eq(roomWallets.userId, userId)))
-      .then(([w]) => w.money);
 
   /** Holds the room's row lock until the returned function is called, so a sale waits mid-close. */
   async function holdRoomLock(roomId: string) {
@@ -330,15 +289,24 @@ describe("placeBid", () => {
     };
   }
 
-  test("no_seat for a player without a seat, no_auction in a room without one", async () => {
-    const [stranger] = await newPlayers(1);
+  test("no_seat without a seat; not_playing with no game, or for a player who joined during it; no_auction in a break", async () => {
+    const [stranger, late] = await newPlayers(2);
     expect(await placeBid(stranger, 100)).toEqual({ ok: false, error: "no_seat" });
-    const { players } = await newRoom(2);
-    expect(await placeBid(players[1], 100)).toEqual({ ok: false, error: "no_auction" });
+
+    const { roomId, code, master, now } = await newGame(2);
+    await joinRoom(late, code);
+    expect(await placeBid(late, 100, now)).toEqual({ ok: false, error: "not_playing" });
+    await finishTurn(roomId);
+    expect(await placeBid(master, 100)).toEqual({ ok: false, error: "no_auction" });
+
+    const players = await newPlayers(2);
+    const created = await createRoom(players[0]);
+    await joinRoom(players[1], created.ok ? created.code : "");
+    expect(await placeBid(players[1], 100)).toEqual({ ok: false, error: "not_playing" });
   });
 
   test("the first offer at exactly the starting price is accepted and restarts the countdown; one below is too_low", async () => {
-    const { roomId, now, sp, bidder } = await biddingRoom();
+    const { roomId, now, sp, bidder } = await biddingGame();
     expect(await placeBid(bidder, sp - 1, now + 1_000)).toEqual({ ok: false, error: "too_low", offer: null, minimum: sp });
 
     expect(await placeBid(bidder, sp, now + 3_000)).toEqual({ ok: true, roomId });
@@ -350,39 +318,41 @@ describe("placeBid", () => {
   });
 
   test("after the first offer, a raise must beat it by at least $1", async () => {
-    const { roomId, now, sp, bidder, other } = await biddingRoom();
+    const { roomId, now, sp, bidder, other } = await biddingGame();
     await placeBid(bidder, sp, now);
     expect(await placeBid(other, sp, now + 1)).toEqual({ ok: false, error: "too_low", offer: sp, minimum: sp + 1 });
     expect(await placeBid(other, sp + 1, now + 2)).toEqual({ ok: true, roomId });
     expect(await running(roomId)).toMatchObject({ offer: sp + 1, bidder: { userId: other } });
   });
 
-  test("too_much above the bidder's money, with their money", async () => {
-    const { roomId, now, sp, bidder } = await biddingRoom();
-    await setMoney(roomId, [bidder], sp + 5);
+  test("too_much above the bidder's money in the game, with their money", async () => {
+    const { roomId, gameId, now, sp, bidder } = await biddingGame();
+    await setMoney(gameId, [bidder], sp + 5);
     expect(await placeBid(bidder, sp + 6, now)).toEqual({ ok: false, error: "too_much", money: sp + 5 });
     expect(await placeBid(bidder, sp + 5, now)).toEqual({ ok: true, roomId });
   });
 
   test("refusals come in the spec's order: ended before highest, highest before too_low, too_low before too_much", async () => {
-    const { roomId, now, sp, bidder, other } = await biddingRoom();
+    const { roomId, gameId, now, sp, marked, bidder, other } = await biddingGame();
     await placeBid(bidder, sp, now);
     const endsAt = now + AUCTION_MS;
     expect(await placeBid(bidder, sp + 10, endsAt)).toEqual({ ok: false, error: "ended" }); // also the highest
     expect(await placeBid(bidder, sp - 1, now + 1)).toEqual({ ok: false, error: "highest" }); // also too low
-    await setMoney(roomId, [other], 0);
-    expect(await placeBid(other, sp, now + 1)).toMatchObject({ ok: false, error: "too_low" }); // also too much
+    expect(await placeBid(marked, sp + 100, now + 1)).toEqual({ ok: true, roomId });
+    // Still able to pay the cheapest card, so still playing, but not an offer of sp + 50.
+    await setMoney(gameId, [other], (await unsoldIn(gameId))[0].startingPrice);
+    expect(await placeBid(other, sp + 50, now + 2)).toMatchObject({ ok: false, error: "too_low" }); // also too much
   });
 
   test("an offer at exactly the end time is ended, by the clock passed in; a millisecond before is accepted", async () => {
-    const { roomId, now, sp, bidder, other } = await biddingRoom();
+    const { roomId, now, sp, bidder, other } = await biddingGame();
     expect(await placeBid(bidder, sp, now + AUCTION_MS)).toEqual({ ok: false, error: "ended" });
     expect(await placeBid(other, sp, now + AUCTION_MS - 1)).toEqual({ ok: true, roomId });
   });
 
   test("two offers at the same moment: exactly one is accepted", async () => {
     for (let i = 0; i < 5; i++) {
-      const { roomId, now, sp, bidder, other } = await biddingRoom();
+      const { roomId, now, sp, bidder, other } = await biddingGame();
       const results = await Promise.all([placeBid(bidder, sp, now + 1), placeBid(other, sp, now + 1)]);
       expect(results).toEqual(
         expect.arrayContaining([{ ok: true, roomId }, { ok: false, error: "too_low", offer: sp, minimum: sp + 1 }]),
@@ -393,47 +363,47 @@ describe("placeBid", () => {
   });
 
   test("the marked player can offer first, raise again after being outbid, and buys at their last offer", async () => {
-    const { roomId, now, sp, marked, bidder } = await biddingRoom();
+    const { roomId, gameId, now, sp, marked, bidder } = await biddingGame();
     expect(await placeBid(marked, sp, now)).toEqual({ ok: true, roomId });
     expect(await placeBid(bidder, sp + 1, now + 1)).toEqual({ ok: true, roomId });
     expect(await placeBid(marked, sp + 2, now + 2)).toEqual({ ok: true, roomId });
 
     expect(await closeAuction(roomId, now + 2 + AUCTION_MS)).toBe(true);
-    expect(await salesIn(roomId)).toEqual([expect.objectContaining({ buyerId: marked, markedId: marked, price: sp + 2 })]);
-    expect(await walletOf(roomId, marked)).toBe(500 - sp - 2);
-    expect(await walletOf(roomId, bidder)).toBe(500);
+    expect(await salesIn(gameId)).toEqual([expect.objectContaining({ buyerId: marked, markedId: marked, price: sp + 2 })]);
+    expect(await moneyOf(gameId, marked)).toBe(800 - sp - 2);
+    expect(await moneyOf(gameId, bidder)).toBe(800);
   });
 
-  test("a lone offer from a player who isn't marked buys the item, and the marked player pays nothing", async () => {
-    const { roomId, now, sp, marked, bidder } = await biddingRoom();
+  test("a lone offer from a player who isn't marked buys the card, and the marked player pays nothing", async () => {
+    const { roomId, gameId, now, sp, marked, bidder } = await biddingGame();
     await placeBid(bidder, sp, now);
     expect(await closeAuction(roomId, now + AUCTION_MS)).toBe(true);
-    expect(await salesIn(roomId)).toEqual([expect.objectContaining({ buyerId: bidder, markedId: marked, price: sp })]);
-    expect(await walletOf(roomId, bidder)).toBe(500 - sp);
-    expect(await walletOf(roomId, marked)).toBe(500);
+    expect(await salesIn(gameId)).toEqual([expect.objectContaining({ buyerId: bidder, markedId: marked, price: sp })]);
+    expect(await moneyOf(gameId, bidder)).toBe(800 - sp);
+    expect(await moneyOf(gameId, marked)).toBe(800);
   });
 
   test("offers are binding: a bidder who leaves, or is banned, still buys", async () => {
     for (const gone of ["left", "banned"] as const) {
-      const { roomId, master, now, sp, bidder } = await biddingRoom();
+      const { roomId, gameId, master, now, sp, bidder } = await biddingGame();
       await placeBid(bidder, sp + 3, now);
       if (gone === "left") await leaveRoom(bidder);
       else expect(await banMember(master, bidder)).toMatchObject({ ok: true });
 
       expect(await closeAuction(roomId, now + AUCTION_MS)).toBe(true);
-      expect(await salesIn(roomId)).toEqual([expect.objectContaining({ buyerId: bidder, price: sp + 3 })]);
-      expect(await walletOf(roomId, bidder)).toBe(500 - sp - 3);
+      expect(await salesIn(gameId)).toEqual([expect.objectContaining({ buyerId: bidder, price: sp + 3 })]);
+      expect(await moneyOf(gameId, bidder)).toBe(800 - sp - 3);
     }
   });
 
   test("a muted player can bid", async () => {
-    const { roomId, master, now, sp, bidder } = await biddingRoom();
+    const { roomId, master, now, sp, bidder } = await biddingGame();
     expect(await muteMember(master, bidder)).toMatchObject({ ok: true });
     expect(await placeBid(bidder, sp, now)).toEqual({ ok: true, roomId });
   });
 
   test("an offer racing the closer: once the sweep has claimed the auction, it's ended even before the end time", async () => {
-    const { roomId, now, sp, marked, bidder } = await biddingRoom();
+    const { roomId, gameId, now, sp, marked, bidder } = await biddingGame();
     const endsAt = now + AUCTION_MS;
     // The sale waits on the room lock after the claim, as if the offer reached Redis in between.
     const release = await holdRoomLock(roomId);
@@ -444,20 +414,20 @@ describe("placeBid", () => {
     await release();
 
     expect(await closing).toBe(true);
-    expect(await salesIn(roomId)).toEqual([expect.objectContaining({ buyerId: marked, price: sp })]);
+    expect(await salesIn(gameId)).toEqual([expect.objectContaining({ buyerId: marked, price: sp })]);
   });
 
   test("an offer meant for an auction that closed meanwhile is ended, never applied to the next one", async () => {
-    const { roomId, master, now, sp, bidder } = await biddingRoom();
+    const { roomId, master, now, sp, bidder } = await biddingGame();
     const hget = redis.hget.bind(redis);
-    // placeBid reads which auction it bids on, then the money. Between the two, this one closes and the next starts.
+    // placeBid reads which auction it bids on, then the money. Between the two, this turn closes and the next starts.
     vi.spyOn(redis, "hget").mockImplementationOnce(async (...args: Parameters<typeof redis.hget>) => {
       const id = await hget(...args);
       await closeAuction(roomId, now + AUCTION_MS);
-      await startAuction(master, now + AUCTION_MS);
+      await nextTurn(master, now + AUCTION_MS + 1);
       return id;
     });
-    expect(await placeBid(bidder, sp, now + AUCTION_MS + 1)).toEqual({ ok: false, error: "ended" });
+    expect(await placeBid(bidder, sp, now + AUCTION_MS + 2)).toEqual({ ok: false, error: "ended" });
     expect(await running(roomId)).toMatchObject({ offer: null, bidder: null });
     vi.restoreAllMocks();
   });

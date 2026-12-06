@@ -13,6 +13,8 @@ async function newPlayer(browser: Browser, baseURL: string | undefined, name: st
 }
 
 const member = (page: Page, name: string) => page.getByRole("listitem").filter({ hasText: name });
+// The points span alone: spans in a row have no text between them, so "$800" and "0 pts" read as "$8000 pts" together.
+const points = (page: Page, name: string) => member(page, name).getByText(/^\d+ pts$/);
 
 // Two players in a room with an auction just started. Returns who is marked and the starting price.
 async function startAuction(browser: Browser, baseURL: string | undefined) {
@@ -24,8 +26,8 @@ async function startAuction(browser: Browser, baseURL: string | undefined) {
   await guest.getByLabel("Join with a code").fill(code);
   await guest.getByRole("button", { name: "Join", exact: true }).click();
   await expect(guest).toHaveURL(`/rooms/${code}`);
-  await expect(host.getByRole("button", { name: "Start auction" })).toBeEnabled();
-  await host.getByRole("button", { name: "Start auction" }).click();
+  await expect(host.getByRole("button", { name: "Start game" })).toBeEnabled();
+  await host.getByRole("button", { name: "Start game" }).click();
   const line = await host.getByText(/is marked: if nobody offers/).innerText();
   const [, marked, price] = line.match(/^(\w+) is marked: if nobody offers, \w+ buys at \$(\d+)$/)!;
   return { host, guest, marked, price: Number(price) };
@@ -60,10 +62,11 @@ test.describe("offers", () => {
     // Nobody raises: the highest bidder buys, and the marked player pays nothing.
     for (const page of [host, guest]) {
       await expect(page.getByText(new RegExp(`^Sold: .* to ${buyer} for \\$${price}$`))).toBeVisible({ timeout: 25_000 });
-      await expect(member(page, buyer)).toContainText(`$${500 - price}`);
-      await expect(member(page, buyer)).toContainText("1 item");
-      await expect(member(page, marked)).toContainText("$500");
-      await expect(member(page, marked)).toContainText("0 items");
+      await expect(member(page, buyer)).toContainText(`$${800 - price}`);
+      await expect(points(page, buyer)).toHaveText(/^[1-9]\d* pts$/);
+      await expect(member(page, marked)).toContainText("$800");
+      await expect(points(page, marked)).toHaveText("0 pts");
+      await expect(member(page, marked).getByText("No cards")).toBeVisible();
     }
 
     for (const p of [host, guest]) await p.context().close();
@@ -99,10 +102,11 @@ test.describe("offers", () => {
     // The highest offer wins; money moves on every page, and the chat never saw a /bid line.
     for (const page of [host, guest]) {
       await expect(page.getByText(new RegExp(`^Sold: .* to Guesty for \\$${price + 20}$`))).toBeVisible({ timeout: 25_000 });
-      await expect(member(page, "Guesty")).toContainText(`$${500 - price - 20}`);
-      await expect(member(page, "Guesty")).toContainText("1 item");
-      await expect(member(page, "Hosty")).toContainText("$500");
-      await expect(member(page, "Hosty")).toContainText("0 items");
+      await expect(member(page, "Guesty")).toContainText(`$${800 - price - 20}`);
+      await expect(points(page, "Guesty")).toHaveText(/^[1-9]\d* pts$/);
+      await expect(member(page, "Hosty")).toContainText("$800");
+      await expect(points(page, "Hosty")).toHaveText("0 pts");
+      await expect(member(page, "Hosty").getByText("No cards")).toBeVisible();
       await expect(page.getByRole("log", { name: "Chat messages" }).getByText("/bid")).toHaveCount(0);
     }
 

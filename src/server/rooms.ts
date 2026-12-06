@@ -1,13 +1,15 @@
 import { and, asc, count, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { roomBans, roomMembers, rooms, roomWallets, sales, users } from "@/db/schema";
+import { gamePlayers, games, roomBans, roomMembers, rooms, users } from "@/db/schema";
 import type { Member } from "@/lib/events";
 import { isRoomCode, normalizeRoomCode } from "@/lib/room-code";
 import { redis } from "@/lib/redis";
-import { dropAuction } from "./auction";
+import { dropAuction, TURN_STARTS_KEY } from "./auction";
+import { abandonGame, activePlayers, endIfTooFewActive, gameCards } from "./game";
 import { clearGrace, startGrace } from "./grace";
 import { clearMute } from "./mute";
 import { generateRoomCode } from "./room-code";
+import { CARDS_PER_PLAYER, score } from "./scoring";
 
 export type RoomView = {
   id: string;
@@ -49,12 +51,6 @@ function isSeatedViolation(err: unknown) {
   return cause?.code === "23505" && cause.constraint_name === "room_members_seated_user_key";
 }
 
-// $500 (the column's default) on the player's first seat in the room. In the seat's transaction, so no seat
-// exists without a wallet. A rejoin hits the existing row and keeps its money.
-function openWallet(tx: Tx, roomId: string, userId: string) {
-  return tx.insert(roomWallets).values({ roomId, userId }).onConflictDoNothing();
-}
-
 export function currentSeat(userId: string): Promise<{ roomId: string; code: string } | null> {
   return seatOf(userId);
 }
@@ -70,24 +66,38 @@ export async function getOpenRoom(input: string): Promise<RoomView | null> {
   return room ? { ...room, members: await seatedMembers(room.id) } : null;
 }
 
-/** Who holds a seat in the room, in seat order. */
-export function seatedMembers(roomId: string): Promise<RoomView["members"]> {
-  return db
+/** Who holds a seat in the room, in seat order, with their money, points, cards and status in its running game. */
+export async function seatedMembers(roomId: string): Promise<RoomView["members"]> {
+  const rows = await db
     .select({
       userId: roomMembers.userId,
       name: users.name,
       isMaster: sql<boolean>`${users.id} = ${rooms.masterId}`,
-      money: roomWallets.money,
-      // A player's items in a room are the sales they bought there. The (room_id, item_id) key's prefix serves it.
-      items: sql<number>`(SELECT count(*)::int FROM ${sales} WHERE ${sales.roomId} = ${roomMembers.roomId} AND ${sales.buyerId} = ${roomMembers.userId})`,
+      gameId: games.id,
+      // Null for a player watching the game: they joined during it (no row), or were banned from it.
+      money: gamePlayers.money,
     })
     .from(roomMembers)
     .innerJoin(users, eq(users.id, roomMembers.userId))
     .innerJoin(rooms, eq(rooms.id, roomMembers.roomId))
-    // Every seat has a wallet: openWallet runs in the seat's transaction, and migration 0005 backfilled older seats.
-    .innerJoin(roomWallets, and(eq(roomWallets.roomId, roomMembers.roomId), eq(roomWallets.userId, roomMembers.userId)))
+    .leftJoin(games, and(eq(games.roomId, roomMembers.roomId), eq(games.status, "running")))
+    .leftJoin(
+      gamePlayers,
+      and(eq(gamePlayers.gameId, games.id), eq(gamePlayers.userId, roomMembers.userId), eq(gamePlayers.banned, false)),
+    )
     .where(and(eq(roomMembers.roomId, roomId), isNull(roomMembers.leftAt)))
     .orderBy(asc(roomMembers.joinedAt));
+
+  const gameId = rows[0]?.gameId;
+  const [cards, active] = gameId ? await Promise.all([gameCards(db, gameId), activePlayers(db, gameId)]) : [[], []];
+  return rows.map(({ userId, name, isMaster, money }) => {
+    if (!gameId) return { userId, name, isMaster, money: null, points: null, families: null, status: null };
+    if (money === null) return { userId, name, isMaster, money, points: null, families: null, status: "watching" };
+    const mine = cards.filter((c) => c.buyerId === userId);
+    // Done first: a player with 4 cards isn't active either, whatever their money.
+    const status = mine.length >= CARDS_PER_PLAYER ? "done" : active.some((p) => p.userId === userId) ? "playing" : "out";
+    return { userId, name, isMaster, money, ...score(mine), status };
+  });
 }
 
 /** Players banned from the room, oldest ban first. */
@@ -143,7 +153,6 @@ export async function createRoom(
           .returning({ id: rooms.id, code: rooms.code });
       }
       await tx.insert(roomMembers).values({ roomId: room.id, userId });
-      await openWallet(tx, room.id, userId);
       return { ok: true, code: room.code, roomId: room.id } as const;
     });
     // A new seat starts with the grace, so a player who never connects doesn't hold it forever.
@@ -193,7 +202,6 @@ async function takeSeat(userId: string, code: string): Promise<JoinResult> {
       if ((await seatedIn(room.id, tx)) >= SEATS) return { ok: false, error: "full" };
 
       await tx.insert(roomMembers).values({ roomId: room.id, userId });
-      await openWallet(tx, room.id, userId);
       newSeat = true;
       return { ok: true, code, roomId: room.id };
     });
@@ -206,21 +214,31 @@ async function takeSeat(userId: string, code: string): Promise<JoinResult> {
   }
 }
 
+type Left = { roomId: string; closed: boolean; ended: boolean };
+
 /**
  * Frees the player's seat, and closes the room when it was the last one. A room master's role passes to
- * the player seated longest. Null when they had no seat.
+ * the player seated longest. Between turns, the game ends if fewer than 2 players can still play; a room that
+ * closes abandons its game. Null when they had no seat.
  * With `roomId`, only a seat in that room: the grace sweep must not free a seat the player took since.
  */
-export async function leaveRoom(userId: string, roomId?: string): Promise<{ roomId: string; closed: boolean } | null> {
+export async function leaveRoom(userId: string, roomId?: string): Promise<Left | null> {
   const left = await db.transaction((tx) => leaveRoomIn(tx, userId, roomId));
-  if (left) await clearGrace(left.roomId, userId);
-  // The room lock orders a sale racing this: one that locks first sells; one that locks after sees the room closed.
-  if (left?.closed) await dropAuction(left.roomId);
+  if (left) await afterLeave(left, userId);
   return left;
 }
 
-/** leaveRoom inside the caller's transaction, for a ban. The caller clears the grace deadline after the commit. */
-export async function leaveRoomIn(tx: Tx, userId: string, roomId?: string): Promise<{ roomId: string; closed: boolean } | null> {
+/** What a leave does in Redis, after its commit. A ban runs it too. */
+export async function afterLeave(left: Left, userId: string): Promise<void> {
+  await clearGrace(left.roomId, userId);
+  // The room lock orders a sale racing this: one that locks first sells; one that locks after sees the room closed.
+  if (left.closed) await dropAuction(left.roomId);
+  // After the commit: a sweep that claims the break first finds no running game, and starts nothing.
+  if (left.ended) await redis.zrem(TURN_STARTS_KEY, left.roomId);
+}
+
+/** leaveRoom inside the caller's transaction, for a ban. The caller runs afterLeave after the commit. */
+export async function leaveRoomIn(tx: Tx, userId: string, roomId?: string): Promise<Left | null> {
   const [seat] = await tx
     .update(roomMembers)
     .set({ leftAt: sql`now()` })
@@ -256,9 +274,11 @@ export async function leaveRoomIn(tx: Tx, userId: string, roomId?: string): Prom
       await tx.update(rooms).set({ masterId: heir.userId }).where(eq(rooms.id, seat.roomId));
       await clearMute(seat.roomId, heir.userId); // a room master can't be muted
     }
-    return { roomId: seat.roomId, closed: false };
+    // Under the lock, with this seat already freed: the leaver no longer counts as active.
+    return { roomId: seat.roomId, closed: false, ended: await endIfTooFewActive(tx, seat.roomId) };
   }
 
   await tx.update(rooms).set({ closedAt: sql`now()` }).where(eq(rooms.id, seat.roomId));
-  return { roomId: seat.roomId, closed: true };
+  await abandonGame(tx, seat.roomId);
+  return { roomId: seat.roomId, closed: true, ended: false };
 }

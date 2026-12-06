@@ -14,7 +14,7 @@ The number is the suggested order. "Needs" lists the milestones that must be don
 | 1 | [Lobby](#1-lobby) | [001](specs/001/spec.md) | Done | 0 |
 | 2 | [Room master tools](#2-room-master-tools) | [002](specs/002/spec.md) | Done | 1 |
 | 3 | [One auction](#3-one-auction) | [003](specs/003/spec.md) | Done | 1 |
-| 4 | [A full game](#4-a-full-game) | 004 | Not started | 3 |
+| 4 | [A full game](#4-a-full-game) | [004](specs/004/spec.md) | Done | 3 |
 | 5 | [Auction master in the chat](#5-auction-master-in-the-chat) | 005 | Not started | 3 |
 | 6 | [Camera and microphone](#6-camera-and-microphone) | 006 | Not started | 2 |
 | 7 | [Auction master on voice](#7-auction-master-on-voice) | 007 | Not started | 5, 6 |
@@ -102,6 +102,13 @@ Done with [spec 003](specs/003/spec.md):
 **Demo:** three windows bid against each other in the last second. Exactly one of them wins, and the money adds up.
 
 ## 4. A full game
+
+Done with [spec 004](specs/004/spec.md):
+- **Money:** $800 per player per game. Money, cards and points belong to the game, so each game starts fresh.
+- **Turns:** each turn is one auction. A 30-second break follows each sale, and the room master can cut it short with **Next card**.
+- **Points:** C 20, B 40, A 60, S 80, plus +20, +50 or +100 for 2, 3 or 4 cards of one family.
+- **The end:** a player is done at 4 cards, or out when they can't pay any card left. The game ends when fewer than 2 can still play. A tie on points goes to more money.
+- **Edges:** a player who leaves keeps their game; a late joiner watches until the next game; a ban takes a player out of the ranking; a restart picks the game up where it was.
 
 **Goal:** a game from the first turn to the winner.
 
