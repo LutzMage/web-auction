@@ -38,6 +38,12 @@ Four reusable roles are defined in `.claude/agents/`, each with its model and ef
 
 - The user stages, commits and manages the repository. The lead, teammates and subagents may run only `git checkout` and `git branch`, plus the read-only `git status`, `git diff` and `git log`. Every other git command is off limits, including `git mv`, `git add`, `git rm`, `git restore`, `git stash`, `git reset` and `git commit`.
 - To rename or delete a file, use the shell (`mv`, `rm`) or the file tools, and leave staging to the user.
+- No agent creates a Git worktree, by any route:
+  - `git worktree`;
+  - the Agent tool's `isolation: "worktree"`;
+  - the EnterWorktree tool;
+  - a new session with a worktree of its own. Start sessions with `use_worktree: false`.
+- Every agent works in `E:\Projects\web-auction` itself, where the user reviews and commits. Since nothing keeps agents apart, two agents never edit the same file at the same time.
 
 ## Spawn prompt
 
