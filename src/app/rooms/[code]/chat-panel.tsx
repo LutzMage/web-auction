@@ -8,7 +8,7 @@ import {
 } from "@/lib/events";
 import { secondaryButton, primaryButton } from "@/components/button-styles";
 import { time } from "./clock";
-import { SEAT_BG, type ListedMember } from "./member-list";
+import { SEAT_BG, type ListedMember } from "./players-panel";
 
 // A message of ours the server hasn't confirmed. "queued" waits for the connection, "sending" waits for the ack.
 export type Outgoing = {

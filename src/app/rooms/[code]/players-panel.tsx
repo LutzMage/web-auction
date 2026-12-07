@@ -20,10 +20,11 @@ export type ListedMember = Omit<Member, "online" | "mutedUntil"> & { online?: bo
 
 export type ModerationEvent = "room:transfer" | "room:mute" | "room:unmute" | "room:ban" | "room:unban";
 
-export function MemberList({
+export function PlayersPanel({
   members,
   bans,
   me,
+  markedId,
   reconnecting,
   notice,
   now,
@@ -32,6 +33,8 @@ export function MemberList({
   members: ListedMember[];
   bans: BannedPlayer[];
   me: string;
+  // The player marked in the running auction, or null.
+  markedId: string | null;
   reconnecting: boolean;
   // A polite announcement, such as "You're now the room master".
   notice?: string;
@@ -65,51 +68,59 @@ export function MemberList({
           </p>
         )}
       </div>
-      <ul aria-label="Players" className="flex flex-col gap-3">
+      {/* One slot per seat: six columns on wide screens, so a tile keeps its size whoever is seated. They wrap to 3 and 2. */}
+      <ul aria-label="Players" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {members.map((m, i) => (
-          <li key={m.userId} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-surface-soft p-3">
-            {/* Decorative: the name next to it is the content. Text on seat colors is always ink. */}
-            <span
-              aria-hidden="true"
-              className={`flex size-9 shrink-0 items-center justify-center rounded-xl font-display font-bold text-ink ${SEAT_BG[i % 6]}`}
-            >
-              {m.name.charAt(0).toUpperCase()}
-            </span>
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate font-semibold">
-                {m.name}
-                {m.userId === me && <span className="font-normal text-ink-soft"> (you)</span>}
+          <li key={m.userId} className="flex min-w-0 flex-col gap-2 rounded-[18px] bg-surface-soft p-1.5">
+            {/* The view. Phase 2 puts the player's video here; for now it's the avatar, which is decorative: the name below is the content. */}
+            <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden rounded-[14px] bg-page">
+              <span
+                aria-hidden="true"
+                className={`flex size-16 shrink-0 items-center justify-center rounded-2xl font-display text-2xl font-bold text-ink ${SEAT_BG[i % 6]} ${m.online === false ? "opacity-50" : ""}`}
+              >
+                {m.name.charAt(0).toUpperCase()}
               </span>
-              {/* One wrapping line, so money and items fall to a second line at 360px instead of squeezing the name. */}
-              <span className="flex flex-wrap items-center gap-x-3 text-sm font-medium text-ink-soft">
-                {m.online !== undefined && <Presence online={m.online} />}
+              <span className="absolute left-1.5 top-1.5 flex flex-wrap gap-1">
+                {m.userId === me && <span className="rounded-full bg-surface px-2.5 py-0.5 text-xs font-bold">You</span>}
+                {m.userId === markedId && <span className="rounded-full bg-bubblegum px-2.5 py-0.5 text-xs font-bold">Marked</span>}
+              </span>
+            </div>
+            <div className="flex min-w-0 flex-col gap-1.5 px-1.5 pb-1.5">
+              <p className="flex items-baseline justify-between gap-2">
+                <span className="min-w-0 truncate font-semibold">{m.name}</span>
                 {/* null: no game runs, or the player isn't in it. Show nothing, not "$0". */}
-                {m.money !== null && <span>${m.money}</span>}
+                {m.money !== null && <span className="shrink-0 font-display font-bold">${m.money}</span>}
+              </p>
+              {/* One wrapping line, so points and cards fall to the next line at 360px instead of squeezing the name. */}
+              <p className="flex flex-wrap items-center gap-x-3 text-sm font-medium text-ink-soft">
+                {m.online !== undefined && <Presence online={m.online} />}
                 {m.points !== null && <span>{m.points} pts</span>}
                 {m.families !== null && <span>{familiesText(m.families)}</span>}
-              </span>
-            </span>
-            {m.isMaster && <span className="rounded-full bg-lemon px-3 py-1 text-sm font-semibold">Room master</span>}
-            {/* The word, not a color: why this player isn't bidding. */}
-            {m.status === "done" && <span className="rounded-full bg-mint px-3 py-1 text-sm font-semibold">Done</span>}
-            {m.status === "out" && <span className="rounded-full bg-sky px-3 py-1 text-sm font-semibold">Out of money</span>}
-            {m.status === "watching" && <span className="rounded-full bg-sky px-3 py-1 text-sm font-semibold">Watching</span>}
-            {/* Text, not only color: "Muted until 21:45". */}
-            {isMuted(m.mutedUntil, now) && (
-              <span className="rounded-full bg-bubblegum px-3 py-1 text-sm font-semibold">Muted until {time(m.mutedUntil!)}</span>
-            )}
-            {isMaster && m.userId !== me && (
-              <ManageMenu userId={m.userId} name={m.name}>
-                {/* Acts at once, no dialog: it ends by itself and can be undone. */}
-                {isMuted(m.mutedUntil, now) ? (
-                  <MenuItem onClick={() => moderate(m, "room:unmute")}>Unmute</MenuItem>
-                ) : (
-                  <MenuItem onClick={() => moderate(m, "room:mute")}>Mute for 5 minutes</MenuItem>
+              </p>
+              <div className="flex flex-wrap gap-1.5 empty:hidden">
+                {m.isMaster && <span className="rounded-full bg-lemon px-3 py-1 text-sm font-semibold">Room master</span>}
+                {/* The word, not a color: why this player isn't bidding. */}
+                {m.status === "done" && <span className="rounded-full bg-mint px-3 py-1 text-sm font-semibold">Done</span>}
+                {m.status === "out" && <span className="rounded-full bg-sky px-3 py-1 text-sm font-semibold">Out of money</span>}
+                {m.status === "watching" && <span className="rounded-full bg-sky px-3 py-1 text-sm font-semibold">Watching</span>}
+                {/* Text, not only color: "Muted until 21:45". */}
+                {isMuted(m.mutedUntil, now) && (
+                  <span className="rounded-full bg-bubblegum px-3 py-1 text-sm font-semibold">Muted until {time(m.mutedUntil!)}</span>
                 )}
-                <MenuItem onClick={() => setTarget({ action: "transfer", userId: m.userId, name: m.name })}>Make room master</MenuItem>
-                <MenuItem onClick={() => setTarget({ action: "ban", userId: m.userId, name: m.name })}>Ban</MenuItem>
-              </ManageMenu>
-            )}
+              </div>
+              {isMaster && m.userId !== me && (
+                <ManageMenu userId={m.userId} name={m.name}>
+                  {/* Acts at once, no dialog: it ends by itself and can be undone. */}
+                  {isMuted(m.mutedUntil, now) ? (
+                    <MenuItem onClick={() => moderate(m, "room:unmute")}>Unmute</MenuItem>
+                  ) : (
+                    <MenuItem onClick={() => moderate(m, "room:mute")}>Mute for 5 minutes</MenuItem>
+                  )}
+                  <MenuItem onClick={() => setTarget({ action: "transfer", userId: m.userId, name: m.name })}>Make room master</MenuItem>
+                  <MenuItem onClick={() => setTarget({ action: "ban", userId: m.userId, name: m.name })}>Ban</MenuItem>
+                </ManageMenu>
+              )}
+            </div>
           </li>
         ))}
       </ul>

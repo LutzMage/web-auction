@@ -9,7 +9,7 @@ import { BID_TIMEOUT, bidReason } from "./bid-reason";
 import { ChatPanel, type Outgoing } from "./chat-panel";
 import { useClockAt, isMuted } from "./clock";
 import { gameOverLine } from "./game-text";
-import { MemberList, type ListedMember, type ModerationEvent } from "./member-list";
+import { PlayersPanel, type ListedMember, type ModerationEvent } from "./players-panel";
 
 // Newest last, in the server's order (id), one copy per id. Arrival order and duplicates don't matter.
 const merge = (list: ChatMessage[], m: ChatMessage) =>
@@ -295,50 +295,60 @@ export function RoomLive({
     };
   }, [live, code, me, router, flush, updateOutbox, applyAuction, applyGame, announceTurn]);
 
+  // Grid areas, without moving markup: stacked, the order is the game, the players, then the chat, so faces stay near the
+  // auction on a phone. From 860px up the game and the chat share the first row at 3 : 2, and the players take the full
+  // width below. A visitor who isn't seated gets only the players, across the full width.
   return (
-    <>
-      <MemberList
-        members={members}
-        bans={bans}
-        me={me}
-        reconnecting={reconnecting}
-        notice={promoted ? "You're now the room master" : undefined}
-        now={now}
-        onModerate={moderate}
-      />
+    <div className="grid grid-cols-1 gap-4 min-[860px]:grid-cols-5">
       {/* Only seated players join the socket room, so only they get the auction and a chat. */}
       {live && (
-        <AuctionPanel
-          auction={auction.state}
-          offset={auction.offset}
-          me={me}
-          mine={mineOf(members.find((m) => m.userId === me))}
-          isMaster={isMaster}
-          seated={members.length}
-          game={game.state}
-          gameOffset={game.offset}
-          pending={pending}
-          gameError={gameError}
-          announcement={announcement}
-          breakAnnouncement={breakAnnouncement}
-          onStartGame={startGame}
-          onNext={nextCard}
-          onBid={bid}
-        />
+        <div className="min-w-0 min-[860px]:col-span-3 min-[860px]:row-start-1">
+          <AuctionPanel
+            auction={auction.state}
+            offset={auction.offset}
+            me={me}
+            mine={mineOf(members.find((m) => m.userId === me))}
+            isMaster={isMaster}
+            seated={members.length}
+            game={game.state}
+            gameOffset={game.offset}
+            pending={pending}
+            gameError={gameError}
+            announcement={announcement}
+            breakAnnouncement={breakAnnouncement}
+            onStartGame={startGame}
+            onNext={nextCard}
+            onBid={bid}
+          />
+        </div>
       )}
-      {live && (
-        <ChatPanel
+      <div className="min-w-0 min-[860px]:col-span-5 min-[860px]:row-start-2">
+        <PlayersPanel
           members={members}
-          messages={messages}
-          outbox={outbox}
+          bans={bans}
           me={me}
+          markedId={auction.state.status === "running" ? auction.state.marked.userId : null}
           reconnecting={reconnecting}
-          mutedUntil={isMuted(myMute, now) ? myMute! : null}
-          onSend={send}
-          onBid={bid}
-          onRetry={retry}
+          notice={promoted ? "You're now the room master" : undefined}
+          now={now}
+          onModerate={moderate}
         />
+      </div>
+      {live && (
+        <div className="min-w-0 min-[860px]:col-span-2 min-[860px]:col-start-4 min-[860px]:row-start-1">
+          <ChatPanel
+            members={members}
+            messages={messages}
+            outbox={outbox}
+            me={me}
+            reconnecting={reconnecting}
+            mutedUntil={isMuted(myMute, now) ? myMute! : null}
+            onSend={send}
+            onBid={bid}
+            onRetry={retry}
+          />
+        </div>
       )}
-    </>
+    </div>
   );
 }

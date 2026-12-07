@@ -15,11 +15,11 @@ Owners: **user**, **lead**, **backend** (backend developer), **frontend** (front
 
 ## Phase 1: The new room layout
 
-- [ ] **frontend:** The Candy Pop layout: the header, the game and the chat at 3 : 2 with Players below, stacked as game, Players, chat below 860px, and the visitor's view.
-- [ ] **frontend:** `players-panel.tsx`: tiles in a row of six slots (wrapping to 3, then 2), the avatar view, "You" and "Marked", the name, money, presence, points, families and tags, **Manage**, the notices and the Banned list.
-- [ ] **frontend:** Keyboard use, 360px and 200% zoom for the new layout.
-- [ ] **frontend:** Update the e2e selectors that break, keeping `<ul aria-label="Players">`.
-- [ ] **qa:** Run the gates.
+- [x] **frontend:** The Candy Pop layout: the header, the game and the chat at 3 : 2 with Players below, stacked as game, Players, chat below 860px, and the visitor's view.
+- [x] **frontend:** `players-panel.tsx`: tiles in a row of six slots (wrapping to 3, then 2), the avatar view, "You" and "Marked", the name, money, presence, points, families and tags, **Manage**, the notices and the Banned list.
+- [x] **frontend:** Keyboard use, 360px and 200% zoom for the new layout.
+- [x] **frontend:** Update the e2e selectors that break, keeping `<ul aria-label="Players">`.
+- [x] **qa:** Run the gates.
 - [ ] **user:** Check AC-13 and AC-14 by hand, and approve moving to phase 2.
 
 ## Phase 2: Camera and microphone
@@ -79,6 +79,6 @@ Only the user checks these. Use three players (Hosty, Ana and Bruno), each in th
 - [ ] AC-10: Leaving and bans
 - [ ] AC-11: Six players (end-to-end test)
 - [ ] AC-12: Keyboard only, and 360px wide
-- [ ] AC-13: The room layout
-- [ ] AC-14: The player tiles
+- [x] AC-13: The room layout
+- [x] AC-14: The player tiles
 - [ ] **user:** Commit the work. The lead then sets the spec to `Done`.
