@@ -178,6 +178,8 @@ test.describe("chat", () => {
       for (let i = 0; i < 12; i++) await say(host, `fast ${i}`);
       const retry = host.getByRole("button", { name: /^Retry/ }).last();
       await expect(retry).toBeVisible();
+      // Wait for every reply, so no new Retry lands below after the focus and `.last()` stays the button we focused.
+      await expect(log(host).getByText("Sending…")).toHaveCount(0);
       // Worst case: the page is scrolled so the log ends at the bottom of the screen, under the stuck form.
       await host.evaluate(() => {
         const log = document.querySelector('[role="log"]')!;
