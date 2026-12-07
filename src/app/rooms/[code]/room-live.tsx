@@ -9,6 +9,7 @@ import { BID_TIMEOUT, bidReason } from "./bid-reason";
 import { ChatPanel, type Outgoing } from "./chat-panel";
 import { useClockAt, isMuted } from "./clock";
 import { gameOverLine } from "./game-text";
+import { useCall } from "./use-call";
 import { PlayersPanel, type ListedMember, type ModerationEvent } from "./players-panel";
 
 // Newest last, in the server's order (id), one copy per id. Arrival order and duplicates don't matter.
@@ -71,6 +72,12 @@ export function RoomLive({
   const nextLocalId = useRef(0);
   // Sends wait for the snapshot, so they go out in order after a fresh room:enter and never ahead of the snapshot that replaces the list.
   const entered = useRef(false);
+  // This page load's call id, made once and kept across reconnects. "fresh" is true until the first successful entry:
+  // the server gives the call to the newest page load. (Server rendering makes its own id and never uses it.)
+  const [callId] = useState(() => crypto.randomUUID());
+  const everEntered = useRef(false);
+  // Goes up on every successful entry, so the call reports its camera and microphone again after a reconnect.
+  const [entries, setEntries] = useState(0);
 
   // True once the role moves to us while we're on the page. Not on first load: then we already knew.
   // Adjusted during render (React's pattern for state that follows other state), not in an effect.
@@ -210,9 +217,11 @@ export function RoomLive({
     if (!live) return;
     // On every (re)connect the snapshot replaces our state: simpler and safer than replaying missed events.
     const enter = () =>
-      socket.emit("room:enter", { code }, (reply) => {
+      socket.emit("room:enter", { code, callId, fresh: !everEntered.current }, (reply) => {
         if (reply.ok) {
           entered.current = true;
+          everEntered.current = true;
+          setEntries((n) => n + 1);
           setMembers(reply.snapshot.members);
           setBans(reply.snapshot.bans);
           applyAuction(reply.snapshot.auction);
@@ -293,7 +302,9 @@ export function RoomLive({
       // Leaving the page ends presence: the server counts a player online only while a socket is in the room.
       socket.disconnect();
     };
-  }, [live, code, me, router, flush, updateOutbox, applyAuction, applyGame, announceTurn]);
+  }, [live, code, me, callId, router, flush, updateOutbox, applyAuction, applyGame, announceTurn]);
+
+  const call = useCall({ me, callId, members, entries });
 
   // Grid areas, without moving markup: stacked, the order is the game, the players, then the chat, so faces stay near the
   // auction on a phone. From 860px up the game and the chat share the first row at 3 : 2, and the players take the full
@@ -330,6 +341,7 @@ export function RoomLive({
           markedId={auction.state.status === "running" ? auction.state.marked.userId : null}
           reconnecting={reconnecting}
           notice={promoted ? "You're now the room master" : undefined}
+          call={live ? call : undefined}
           now={now}
           onModerate={moderate}
         />

@@ -1,6 +1,8 @@
 import type { Socket } from "socket.io";
 import {
   AuctionBidPayload,
+  CallMediaPayload,
+  CallSignalPayload,
   ChatSendPayload,
   RoomEnterPayload,
   TargetPayload,
@@ -12,6 +14,7 @@ import {
 import { normalizeRoomCode } from "@/lib/room-code";
 import { redis } from "@/lib/redis";
 import { auctionState, closeAuction, overdueAuctions, overdueBreaks, placeBid } from "./auction";
+import { callOf, clearCall, dropCallTab, enterCall, setMedia, signalRoute } from "./call";
 import { lastMessages, sendMessage } from "./chat";
 import { gameState, nextTurn, startGame, startTurnAfterBreak } from "./game";
 import { clearGrace, GRACE_KEY, GRACE_MS, startGrace } from "./grace";
@@ -38,7 +41,10 @@ async function roomPeople(io: AppServer, roomId: string): Promise<RoomPeople> {
   ]);
   const online = new Set(sockets.map((s) => s.data.user.id));
   const mutes = await mutesOf(roomId, seated.map((m) => m.userId));
-  return { members: seated.map((m, i) => ({ ...m, online: online.has(m.userId), mutedUntil: mutes[i] })), bans };
+  return {
+    members: seated.map((m, i) => ({ ...m, online: online.has(m.userId), mutedUntil: mutes[i], call: callOf(roomId, m.userId) })),
+    bans,
+  };
 }
 
 async function isOnline(io: AppServer, roomId: string, userId: string) {
@@ -65,6 +71,8 @@ async function broadcastPlay(io: AppServer, roomId: string): Promise<void> {
 
 /** Tells the room a seat freed, then takes that player's tabs out of the room. */
 async function seatFreed(io: AppServer, userId: string, roomId: string): Promise<void> {
+  // Their call ends with the seat: other pages close their connection, and their tabs' signals go nowhere.
+  clearCall(userId);
   // Broadcast before taking their tabs out: this list without them is how their tabs learn the seat is
   // gone (a tab that entered just before the sweep holds a snapshot with itself in it; a banned tab too).
   // The whole play, members last: the leave or ban may have ended the game.
@@ -83,7 +91,8 @@ export function registerRoomHandlers(io: AppServer): void {
       if (typeof ack !== "function") return;
       try {
         const parsed = RoomEnterPayload.safeParse(payload);
-        ack(await enterRoom(io, socket, parsed.success ? parsed.data.code : ""));
+        if (!parsed.success) return ack({ ok: false, error: "not_found" });
+        ack(await enterRoom(io, socket, parsed.data));
       } catch (err) {
         console.error("room:enter failed", err);
       }
@@ -172,22 +181,57 @@ export function registerRoomHandlers(io: AppServer): void {
       }
     });
 
+    socket.on("call:media", async (payload, ack) => {
+      if (typeof ack !== "function") return;
+      try {
+        const parsed = CallMediaPayload.safeParse(payload);
+        if (!parsed.success) return ack({ ok: false, error: "invalid" });
+        const roomId = setMedia(userId, socket.id, parsed.data);
+        if (!roomId) return ack({ ok: false, error: "not_call_tab" });
+        await broadcastMembers(io, roomId);
+        ack({ ok: true });
+      } catch (err) {
+        console.error("call:media failed", err);
+      }
+    });
+
+    // To one call tab only, and only between call tabs of one room. Anything else is dropped without a reply.
+    socket.on("call:signal", (payload) => {
+      const parsed = CallSignalPayload.safeParse(payload);
+      if (!parsed.success) return;
+      const route = signalRoute(userId, socket.id, parsed.data.to);
+      if (!route) return;
+      // Rebuilt from the parsed fields: `from` is the server's, and nothing else the page sent goes along.
+      const signal =
+        "description" in parsed.data
+          ? { from: route.from, description: parsed.data.description }
+          : { from: route.from, candidate: parsed.data.candidate };
+      io.to(route.socketId).emit("call:signal", signal);
+    });
+
     // Socket.IO empties socket.rooms before "disconnect", so note them while it's still disconnecting.
     let rooms: string[] = [];
     socket.on("disconnecting", () => {
       rooms = [...socket.rooms].filter((r) => r.startsWith("room:"));
     });
     socket.on("disconnect", () => {
+      // Only if this socket was the call tab: a reconnect that took the call with a new socket keeps it.
+      const callRoom = dropCallTab(userId, socket.id);
       for (const room of rooms) {
-        wentAway(io, room.slice("room:".length), userId).catch((err) => console.error("disconnect failed", err));
+        const roomId = room.slice("room:".length);
+        wentAway(io, roomId, userId, roomId === callRoom).catch((err) => console.error("disconnect failed", err));
       }
     });
   });
 }
 
-async function enterRoom(io: AppServer, socket: AppSocket, input: string): Promise<EnterReply> {
+async function enterRoom(
+  io: AppServer,
+  socket: AppSocket,
+  entry: { code: string; callId: string; fresh: boolean },
+): Promise<EnterReply> {
   const userId = socket.data.user.id;
-  const code = normalizeRoomCode(input);
+  const code = normalizeRoomCode(entry.code);
   const seat = await currentSeat(userId);
   if (seat?.code !== code) {
     const status = await roomCodeStatus(code);
@@ -200,6 +244,9 @@ async function enterRoom(io: AppServer, socket: AppSocket, input: string): Promi
   // Join, then clear the deadline in the same tick: a disconnect after the join queues its ZADD behind
   // this ZREM in Redis, so a tab that closes right away still starts the grace.
   socket.join(channel);
+  // Still the same tick as the disconnected check: a dead socket never takes the call. Before the read below, so
+  // the snapshot and the room's room:members carry this tab's call.
+  enterCall(io, seat.roomId, userId, socket.id, entry.callId, entry.fresh);
   await clearGrace(seat.roomId, userId);
 
   // Read after the join: a message, start or sale from here on is either in this read or broadcast to this socket.
@@ -212,14 +259,19 @@ async function enterRoom(io: AppServer, socket: AppSocket, input: string): Promi
   if (!people.members.some((m) => m.userId === userId)) {
     // The sweep (or a ban) freed the seat between our seat check and now.
     socket.leave(channel);
+    dropCallTab(userId, socket.id); // its clearCall may have run before this tab took the call
     return { ok: false, error: "no_seat" };
   }
   socket.to(channel).emit("room:members", people);
   return { ok: true, snapshot: { code: seat.code, ...people, messages, auction, game } };
 }
 
-async function wentAway(io: AppServer, roomId: string, userId: string) {
-  if (await isOnline(io, roomId, userId)) return; // another tab of theirs is still in the room
+async function wentAway(io: AppServer, roomId: string, userId: string, callEnded: boolean) {
+  if (await isOnline(io, roomId, userId)) {
+    // Another tab of theirs is still in the room. If the call tab went, the room still hears the call end.
+    if (callEnded) await broadcastMembers(io, roomId);
+    return;
+  }
   await startGrace(roomId, userId);
   await broadcastMembers(io, roomId);
 }

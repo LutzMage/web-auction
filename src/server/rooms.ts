@@ -15,8 +15,8 @@ export type RoomView = {
   id: string;
   code: string;
   masterId: string;
-  // What the database knows; online and mutedUntil come from the sockets and Redis.
-  members: Omit<Member, "online" | "mutedUntil">[];
+  // What the database knows; online, mutedUntil and call come from the sockets and Redis.
+  members: Omit<Member, "online" | "mutedUntil" | "call">[];
 };
 
 export type JoinError = "not_found" | "full" | "seated" | "rate_limited" | "banned";

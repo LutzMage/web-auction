@@ -20,19 +20,19 @@ Owners: **user**, **lead**, **backend** (backend developer), **frontend** (front
 - [x] **frontend:** Keyboard use, 360px and 200% zoom for the new layout.
 - [x] **frontend:** Update the e2e selectors that break, keeping `<ul aria-label="Players">`.
 - [x] **qa:** Run the gates.
-- [ ] **user:** Check AC-13 and AC-14 by hand, and approve moving to phase 2.
+- [x] **user:** Check AC-13 and AC-14 by hand, and approve moving to phase 2.
 
 ## Phase 2: Camera and microphone
 
-- [ ] **backend:** The contract: `call` on members, `callId` and `fresh` on `room:enter`, `call:media`, and `call:signal` both ways.
-- [ ] **backend:** `src/server/call.ts`: the call tab per player, `call:media`, the relay and its checks, clearing the call on a freed seat or a dropped call tab, and `call` in the member builder.
-- [ ] **backend:** Tests: the call tab on entry and on reconnect, `call:media` replies, `call` in `room:members` and the snapshot, relayed signals with `from`, dropped signals, and a leave or a ban clearing the call.
-- [ ] **frontend:** `call-mesh.ts` and `use-call.ts`: media, perfect negotiation, tracks on and off, and the 10-second hold.
-- [ ] **frontend:** The Mic and Camera toggles, the waiting state and the permission messages.
-- [ ] **frontend:** Video in the tiles, the microphone chip, sound in hidden `<audio>` elements, and **Turn on sound**.
-- [ ] **frontend:** `e2e/call.spec.ts`: two players see each other, the toggles work, a refused permission, and 6 players.
-- [ ] **qa:** Run the gates.
-- [ ] **user:** Check AC-01, AC-02, AC-04, AC-07, AC-10 and AC-11 by hand, and approve moving to phase 3.
+- [x] **backend:** The contract: `call` on members, `callId` and `fresh` on `room:enter`, `call:media`, and `call:signal` both ways.
+- [x] **backend:** `src/server/call.ts`: the call tab per player, `call:media`, the relay and its checks, clearing the call on a freed seat or a dropped call tab, and `call` in the member builder.
+- [x] **backend:** Tests: the call tab on entry and on reconnect, `call:media` replies, `call` in `room:members` and the snapshot, relayed signals with `from`, dropped signals, and a leave or a ban clearing the call.
+- [x] **frontend:** `call-mesh.ts` and `use-call.ts`: media, perfect negotiation, tracks on and off, and the 10-second hold.
+- [x] **frontend:** The Mic and Camera toggles, the waiting state and the permission messages.
+- [x] **frontend:** Video in the tiles, the microphone chip, sound in hidden `<audio>` elements, and **Turn on sound**.
+- [x] **frontend:** `e2e/call.spec.ts`: two players see each other, the toggles work, a refused permission, and 6 players.
+- [x] **qa:** Run the gates.
+- [x] **user:** Check AC-01, AC-02, AC-04, AC-07, AC-10 and AC-11 by hand, and approve moving to phase 3.
 
 ## Phase 3: Mute, speaking, tabs, drops and a second device
 
@@ -67,17 +67,17 @@ Owners: **user**, **lead**, **backend** (backend developer), **frontend** (front
 
 Only the user checks these. Use three players (Hosty, Ana and Bruno), each in their own browser or private window, and a second device for AC-03.
 
-- [ ] AC-01: Camera and microphone on
-- [ ] AC-02: Camera and microphone off
+- [x] AC-01: Camera and microphone on
+- [x] AC-02: Camera and microphone off
 - [ ] AC-03: Three windows on two devices
-- [ ] AC-04: Permission refused, and no camera
+- [x] AC-04: Permission refused, and no camera
 - [ ] AC-05: Mute silences the microphone
 - [ ] AC-06: The speaking ring
-- [ ] AC-07: A reload
+- [x] AC-07: A reload
 - [ ] AC-08: A dev server restart
 - [ ] AC-09: A second tab
-- [ ] AC-10: Leaving and bans
-- [ ] AC-11: Six players (end-to-end test)
+- [x] AC-10: Leaving and bans
+- [x] AC-11: Six players (end-to-end test)
 - [ ] AC-12: Keyboard only, and 360px wide
 - [x] AC-13: The room layout
 - [x] AC-14: The player tiles

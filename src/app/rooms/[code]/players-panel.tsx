@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
-import type { BannedPlayer, Member, ModerationReply } from "@/lib/events";
+import { useEffect, useRef, useState } from "react";
+import type { BannedPlayer, Member, MemberCall, ModerationReply } from "@/lib/events";
 import { isMuted, time } from "./clock";
 import { familiesText } from "./game-text";
-import { secondaryButton } from "@/components/button-styles";
+import { secondaryButtonCompact, secondaryButton } from "@/components/button-styles";
+import type { Toggle, useCall } from "./use-call";
 import { ManageMenu, MenuItem } from "./manage-menu";
 import { moderationReason } from "./moderation-reason";
 import { ConfirmDialog, type ConfirmTarget } from "./confirm-dialog";
@@ -16,7 +17,12 @@ export const SEAT_BG = ["bg-seat-1", "bg-seat-2", "bg-seat-3", "bg-seat-4", "bg-
 
 // The server-rendered list doesn't know who is online yet, so `online` is optional until the socket answers.
 // The same goes for `mutedUntil`. The game fields come with the first render (null with no game), so they're required.
-export type ListedMember = Omit<Member, "online" | "mutedUntil"> & { online?: boolean; mutedUntil?: string | null };
+export type ListedMember = Omit<Member, "online" | "mutedUntil" | "call"> & {
+  online?: boolean;
+  mutedUntil?: string | null;
+  // A missing call means no call: the server-rendered list leaves it out.
+  call?: MemberCall | null;
+};
 
 export type ModerationEvent = "room:transfer" | "room:mute" | "room:unmute" | "room:ban" | "room:unban";
 
@@ -25,6 +31,7 @@ export function PlayersPanel({
   bans,
   me,
   markedId,
+  call,
   reconnecting,
   notice,
   now,
@@ -35,6 +42,8 @@ export function PlayersPanel({
   me: string;
   // The player marked in the running auction, or null.
   markedId: string | null;
+  // The camera and microphone, for seated players. Visitors aren't in the call.
+  call?: ReturnType<typeof useCall>;
   reconnecting: boolean;
   // A polite announcement, such as "You're now the room master".
   notice?: string;
@@ -55,12 +64,26 @@ export function PlayersPanel({
   return (
     <section className="flex flex-col gap-4 rounded-card bg-surface p-5 shadow-card sm:p-6" aria-labelledby="players-heading">
       {/* tabIndex -1: focus lands here when the control that had it is gone (see confirm-dialog). */}
-      <h2 id="players-heading" tabIndex={-1} className="font-display text-lg font-semibold">
-        Players · {members.length} of 6
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="players-heading" tabIndex={-1} className="font-display text-lg font-semibold">
+          Players · {members.length} of 6
+        </h2>
+        {call && (
+          <div className="flex gap-2.5">
+            <CallToggle label="Mic" state={call.toggles.mic} onClick={() => void call.toggle("mic")}>
+              <MicIcon off={call.toggles.mic !== "on"} />
+            </CallToggle>
+            <CallToggle label="Camera" state={call.toggles.camera} onClick={() => void call.toggle("camera")}>
+              <CameraIcon off={call.toggles.camera !== "on"} />
+            </CallToggle>
+          </div>
+        )}
+      </div>
       {/* Always mounted so screen readers announce it when the text appears. Danger pair from the guidelines. */}
       <div role="status" className="flex flex-col gap-2">
         {notice && <p className="rounded-chip bg-mint p-3 text-sm font-semibold text-ink">{notice}</p>}
+        {/* Why the camera or microphone didn't turn on. The warning pair from the guidelines. */}
+        {call?.notice && <p className="rounded-chip bg-lemon p-3 text-sm font-semibold text-warning">{call.notice}</p>}
         {refusal && <p className="rounded-chip bg-danger-soft p-3 text-sm font-semibold text-danger">{refusal}</p>}
         {reconnecting && (
           <p className="rounded-chip bg-danger-soft p-3 text-sm font-semibold text-danger">
@@ -68,22 +91,44 @@ export function PlayersPanel({
           </p>
         )}
       </div>
+      {call?.soundBlocked && (
+        <button type="button" onClick={call.turnOnSound} className={`${secondaryButtonCompact} self-start`}>
+          Turn on sound
+        </button>
+      )}
       {/* One slot per seat: six columns on wide screens, so a tile keeps its size whoever is seated. They wrap to 3 and 2. */}
       <ul aria-label="Players" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        {members.map((m, i) => (
+        {members.map((m, i) => {
+          // Ours comes from the local stream; everyone else's, from their connection.
+          const stream = m.call?.camera ? (m.userId === me ? call?.localCamera : call?.remoteVideo[m.call.id]) : null;
+          return (
           <li key={m.userId} className="flex min-w-0 flex-col gap-2 rounded-[18px] bg-surface-soft p-1.5">
             {/* The view. Phase 2 puts the player's video here; for now it's the avatar, which is decorative: the name below is the content. */}
             <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden rounded-[14px] bg-page">
-              <span
-                aria-hidden="true"
-                className={`flex size-16 shrink-0 items-center justify-center rounded-2xl font-display text-2xl font-bold text-ink ${SEAT_BG[i % 6]} ${m.online === false ? "opacity-50" : ""}`}
-              >
-                {m.name.charAt(0).toUpperCase()}
-              </span>
+              {/* The video shows while the server says the camera is on, never from track events: a page can't fake it. */}
+              {stream ? (
+                <VideoView stream={stream} mirrored={m.userId === me} label={`${m.name}'s camera`} />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className={`flex size-16 shrink-0 items-center justify-center rounded-2xl font-display text-2xl font-bold text-ink ${SEAT_BG[i % 6]} ${m.online === false ? "opacity-50" : ""}`}
+                >
+                  {m.name.charAt(0).toUpperCase()}
+                </span>
+              )}
               <span className="absolute left-1.5 top-1.5 flex flex-wrap gap-1">
                 {m.userId === me && <span className="rounded-full bg-surface px-2.5 py-0.5 text-xs font-bold">You</span>}
                 {m.userId === markedId && <span className="rounded-full bg-bubblegum px-2.5 py-0.5 text-xs font-bold">Marked</span>}
               </span>
+              {m.call !== undefined && (
+                <span
+                  role="img"
+                  aria-label={m.call?.mic ? "Microphone on" : "Microphone off"}
+                  className="absolute bottom-1.5 right-1.5 flex size-7 items-center justify-center rounded-full bg-surface text-ink"
+                >
+                  <MicIcon off={!m.call?.mic} small />
+                </span>
+              )}
             </div>
             <div className="flex min-w-0 flex-col gap-1.5 px-1.5 pb-1.5">
               <p className="flex items-baseline justify-between gap-2">
@@ -122,7 +167,8 @@ export function PlayersPanel({
               )}
             </div>
           </li>
-        ))}
+          );
+        })}
       </ul>
       {/* Banned players are listed for the room master only. */}
       {isMaster && bans.length > 0 && (
@@ -172,4 +218,61 @@ function Presence({ online }: { online: boolean }) {
       {online ? "online" : "away"}
     </span>
   );
+}
+
+// Mic and Camera: the label never changes, the icon and the fill show the state. Off is the secondary button; on is
+// brand-soft with a brand border and a brand-deep ledge.
+function CallToggle({ label, state, onClick, children }: { label: string; state: Toggle; onClick: () => void; children: React.ReactNode }) {
+  const on = state === "on";
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={on}
+      aria-busy={state === "asking"}
+      className={
+        on
+          ? "inline-flex min-h-11 items-center justify-center gap-2 rounded-chip border-2 border-b-4 border-brand border-b-brand-deep bg-brand-soft px-[18px] font-display text-[15px] font-semibold text-brand-deep active:translate-y-0.5 active:border-b-2"
+          : `${secondaryButtonCompact} gap-2`
+      }
+    >
+      <span aria-hidden="true" className={state === "asking" ? "animate-pulse" : ""}>
+        {children}
+      </span>
+      {label}
+    </button>
+  );
+}
+
+const icon = { fill: "none", stroke: "currentColor", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round", viewBox: "0 0 24 24" } as const;
+
+function MicIcon({ off, small }: { off: boolean; small?: boolean }) {
+  const size = small ? 16 : 20;
+  return (
+    <svg {...icon} width={size} height={size} aria-hidden="true">
+      <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4" />
+      {off && <path d="M4 4l16 16" />}
+    </svg>
+  );
+}
+
+function CameraIcon({ off }: { off: boolean }) {
+  return (
+    <svg {...icon} width={20} height={20} aria-hidden="true">
+      <path d="M3 7h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3zM15 11l6-3v8l-6-3" />
+      {off && <path d="M4 4l16 16" />}
+    </svg>
+  );
+}
+
+// The video fills the view. Muted on purpose: sound plays from its own audio element, so it keeps going with the camera off.
+function VideoView({ stream, mirrored, label }: { stream: MediaStream; mirrored: boolean; label: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const v = ref.current;
+    if (!v) return;
+    v.srcObject = stream;
+    void v.play().catch(() => {});
+  }, [stream]);
+  return <video ref={ref} muted playsInline autoPlay aria-label={label} className={`absolute inset-0 size-full object-cover ${mirrored ? "-scale-x-100" : ""}`} />;
 }

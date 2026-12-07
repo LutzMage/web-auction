@@ -15,10 +15,17 @@ export type FamilyCards = { family: string; count: number; bonus: number };
  */
 export type PlayerStatus = "playing" | "done" | "out" | "watching";
 /**
+ * A seated player's tab in the room's call (spec 006). `id` is that tab's callId, what call:signal's `to` and
+ * `from` name. `camera` and `mic`: whether they're on, as the tab last reported them with call:media. The server
+ * never reports `mic` on during a mute.
+ */
+export type MemberCall = { id: string; camera: boolean; mic: boolean };
+/**
  * `mutedUntil`: when the player's mute ends (ISO 8601, server time), or null. A mute ends without an event: compare with the clock.
  * In the running game: `money` (whole dollars), `points` (card points plus family bonuses, as they stand now) and
  * `families` (the cards they've bought). All three null when no game runs, and for a player watching it.
  * `status`: null only when no game runs.
+ * `call`: their tab in the room's call, or null when they have no tab in it.
  */
 export type Member = {
   userId: string;
@@ -30,6 +37,7 @@ export type Member = {
   points: number | null;
   families: FamilyCards[] | null;
   status: PlayerStatus | null;
+  call: MemberCall | null;
 };
 /** A stored chat message. `id` is the server's order: sort by it, never by arrival. `sentAt` is the server's time, ISO 8601. */
 export type ChatMessage = { id: number; userId: string; name: string; body: string; sentAt: string };
@@ -144,8 +152,29 @@ export type AuctionBidReply =
   | { ok: false; error: "too_low"; offer: number | null; minimum: number }
   | { ok: false; error: "too_much"; money: number };
 
+/**
+ * not_call_tab: this tab doesn't hold its player's call (another tab of theirs does, or it has no seat).
+ * muted: `mic` was true during the player's mute; `mutedUntil` is when it ends, ISO 8601 like Member.mutedUntil.
+ * invalid: the payload isn't { camera: boolean, mic: boolean }.
+ */
+export type CallMediaReply =
+  | { ok: true }
+  | { ok: false; error: "not_call_tab" | "invalid" }
+  | { ok: false; error: "muted"; mutedUntil: string };
+/** A WebRTC offer or answer (perfect negotiation also allows a rollback), as RTCSessionDescriptionInit. */
+export type CallDescription = z.infer<typeof CallDescriptionPayload>;
+/** One address candidate, as RTCIceCandidateInit. Never null: the end-of-candidates null isn't sent. */
+export type CallCandidate = z.infer<typeof CallCandidatePayload>;
+/** What a tab sends: `to` is the receiving call tab's id (Member.call.id). */
+export type CallSignalOut = z.infer<typeof CallSignalPayload>;
+/** What a call tab receives: `from` is the sending call tab's id, set by the server. */
+export type CallSignalIn = { from: string; description: CallDescription } | { from: string; candidate: CallCandidate };
+
 export interface ClientToServerEvents {
-  "room:enter": (payload: { code: string }, ack: (reply: EnterReply) => void) => void;
+  // callId: a random id (crypto.randomUUID()) the tab makes when it loads and keeps across reconnects. fresh: true
+  // on the tab's first room:enter, false on reconnects. The tab takes its player's call if it's fresh, already
+  // holds the call, or the tab that held it is gone; the older tab then gets call:moved.
+  "room:enter": (payload: { code: string; callId: string; fresh: boolean }, ack: (reply: EnterReply) => void) => void;
   "chat:send": (payload: { body: string }, ack: (reply: ChatSendReply) => void) => void;
   // On success the whole room, the caller included, gets room:members with the new isMaster.
   "room:transfer": (payload: { userId: string }, ack: (reply: ModerationReply) => void) => void;
@@ -165,6 +194,13 @@ export interface ClientToServerEvents {
   // An offer in the bidder's room. On success the whole room, the bidder included, gets auction:state with the
   // new offer, bidder and endsAt (10 seconds from now). A refusal reaches only the bidder and changes nothing.
   "auction:bid": (payload: { amount: number }, ack: (reply: AuctionBidReply) => void) => void;
+  // The call tab's camera and microphone, after each change and again after a reconnect. On success the room gets
+  // room:members with the new `call`. A refusal reaches only the caller and changes nothing.
+  "call:media": (payload: { camera: boolean; mic: boolean }, ack: (reply: CallMediaReply) => void) => void;
+  // No payload. Use the call here: this tab becomes its player's call tab, and the one that held it gets call:moved.
+  "call:here": (ack: (reply: { ok: true }) => void) => void;
+  // Relayed to one call tab in the same room, from a call tab. No ack: a signal that fails a check is dropped.
+  "call:signal": (payload: CallSignalOut) => void;
 }
 
 export interface ServerToClientEvents {
@@ -175,12 +211,16 @@ export interface ServerToClientEvents {
   // To the room on every game start, turn start, sale (the break begins) and end. Each also sends auction:state
   // and room:members, since money and cards may have changed.
   "game:state": (state: GameState) => void;
+  // To one call tab: another call tab's offer, answer or address candidate.
+  "call:signal": (signal: CallSignalIn) => void;
+  // To the tab that held its player's call, when a newer tab took it: stop the camera and microphone, play nothing.
+  "call:moved": () => void;
 }
 
 export const MESSAGE_MAX_LENGTH = 500;
 
 // What clients send is untrusted: the server parses every payload with these before using it.
-export const RoomEnterPayload = z.object({ code: z.string().max(32) });
+export const RoomEnterPayload = z.object({ code: z.string().max(32), callId: z.uuid(), fresh: z.boolean() });
 // The player a room master tool acts on.
 export const TargetPayload = z.object({ userId: z.uuid() });
 // Whole dollars. z.int() also refuses NaN, Infinity and anything past the safe integer range.
@@ -195,3 +235,21 @@ export const ChatSendPayload = z.object({
     .max(MESSAGE_MAX_LENGTH)
     .refine((s) => !s.includes("\0")),
 });
+
+export const CallMediaPayload = z.object({ camera: z.boolean(), mic: z.boolean() });
+// Only the fields WebRTC needs (Zod drops the rest), each capped, so a page can't push large blobs through the relay.
+// "pranswer" is there so the DOM's RTCSessionDescription(Init) fits the type; perfect negotiation never sends it.
+export const CallDescriptionPayload = z.object({
+  type: z.enum(["offer", "answer", "pranswer", "rollback"]),
+  sdp: z.string().max(20_000).optional(),
+});
+export const CallCandidatePayload = z.object({
+  candidate: z.string().max(1_000),
+  sdpMid: z.string().max(64).nullable().optional(),
+  sdpMLineIndex: z.int().min(0).max(1_000).nullable().optional(),
+  usernameFragment: z.string().max(256).nullable().optional(),
+});
+export const CallSignalPayload = z.union([
+  z.object({ to: z.uuid(), description: CallDescriptionPayload }),
+  z.object({ to: z.uuid(), candidate: CallCandidatePayload }),
+]);
