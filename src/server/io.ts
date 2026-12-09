@@ -1,8 +1,12 @@
 import type { Server } from "socket.io";
 import type { ClientToServerEvents, ServerToClientEvents } from "@/lib/events";
 
-/** Set by the auth middleware in server.ts from the Auth.js session. */
-export type SocketData = { user: { id: string; name: string } };
+export type SocketData = {
+  /** Set by the auth middleware in server.ts from the Auth.js session. */
+  user: { id: string; name: string };
+  /** The room this socket last entered, and its tab's callId: what call:here needs. */
+  call?: { roomId: string; callId: string };
+};
 export type AppServer = Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
 
 // Next.js bundles Server Actions and route handlers apart from server.ts, so a plain module
