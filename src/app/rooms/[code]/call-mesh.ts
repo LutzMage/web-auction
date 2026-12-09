@@ -22,14 +22,22 @@ type Peer = {
   senders: Partial<Record<Kind, RTCRtpSender>>;
   // Signals are handled one at a time: a candidate must wait for the description before it.
   queue: Promise<void>;
-  retry?: ReturnType<typeof setInterval>;
+  // Starting over and telling the page it has trouble: see watch().
+  retry?: ReturnType<typeof setTimeout>;
+  stall?: ReturnType<typeof setTimeout>;
+  attempts: number;
 };
+
+// Not connected this long (or failed): the tile says it can't connect.
+const STALL_MS = 8000;
 
 type Events = {
   // Our side of a signal, for the socket.
   send: (signal: CallSignalOut) => void;
   // A remote track arrived. Its stream holds just that track.
   onTrack: (peerId: string, kind: "audio" | "video", stream: MediaStream) => void;
+  // The connection has failed or stalled (true), or is connected again (false).
+  onTrouble: (peerId: string, trouble: boolean) => void;
 };
 
 // One RTCPeerConnection per other call tab, with MDN's "perfect negotiation": either side may start an offer, and when
@@ -69,6 +77,7 @@ export class CallMesh {
       ignoreOffer: false,
       senders,
       queue: Promise.resolve(),
+      attempts: 0,
     };
     this.peers.set(id, peer);
     // New peers get the tracks that are on now.
@@ -95,29 +104,57 @@ export class CallMesh {
     };
     pc.ontrack = ({ track }) => this.events.onTrack(id, track.kind as "audio" | "video", new MediaStream([track]));
 
-    // The server drops a signal when the other tab has no live socket at that moment (a reconnect, or React's dev
-    // double mount, which connects, enters, disconnects and connects again), and nothing resends it: the offer, the
-    // answer or the candidates were lost and the connection stays "new" for good. So the impolite side starts over
-    // while nothing has moved: roll back its offer and ask for a fresh one, with fresh candidates.
-    if (!polite) {
-      let tries = 0;
-      peer.retry = setInterval(async () => {
-        if (pc.connectionState !== "new" || ++tries > 5) return clearInterval(peer.retry);
-        try {
-          if (pc.signalingState === "have-local-offer") await pc.setLocalDescription({ type: "rollback" });
-          pc.restartIce();
-        } catch {
-          // The connection closed meanwhile.
-        }
-      }, 3000);
-    }
+    pc.onconnectionstatechange = () => this.watch(id, peer);
+    this.watch(id, peer);
 
     for (const msg of this.early.get(id) ?? []) this.signal(msg);
     this.early.delete(id);
   }
 
+  // Keeps trying until the connection is up or the member leaves. The server drops a signal when the other tab has no
+  // live socket at that moment (a reconnect, or React's dev double mount), and nothing resends it, so a connection can
+  // stay "new" for good; one can also fail or stall on a hard network. Either way the impolite side starts over: it rolls
+  // back its offer and asks for a fresh one, with fresh candidates. Waits grow (3 s when nothing has moved yet, else 8 s,
+  // doubling up to 30 s) so a slow connection isn't restarted over and over. Only one side restarts, so they never collide.
+  private watch(id: string, peer: Peer) {
+    const { pc } = peer;
+    const state = pc.connectionState;
+    if (state === "closed") return;
+    if (state === "connected") {
+      clearTimeout(peer.stall);
+      clearTimeout(peer.retry);
+      peer.stall = peer.retry = undefined;
+      peer.attempts = 0;
+      this.events.onTrouble(id, false);
+      return;
+    }
+    if (state === "failed") {
+      clearTimeout(peer.stall);
+      peer.stall = undefined;
+      this.events.onTrouble(id, true);
+    } else {
+      peer.stall ??= setTimeout(() => this.events.onTrouble(id, true), STALL_MS);
+    }
+    if (peer.polite || peer.retry) return;
+    const wait = Math.min((state === "new" ? 3000 : 8000) * 2 ** peer.attempts, 30_000);
+    peer.retry = setTimeout(async () => {
+      peer.retry = undefined;
+      if (pc.connectionState === "connected" || pc.connectionState === "closed") return;
+      peer.attempts++;
+      try {
+        if (pc.signalingState === "have-local-offer") await pc.setLocalDescription({ type: "rollback" });
+        pc.restartIce();
+      } catch {
+        // The connection closed meanwhile.
+      }
+      this.watch(id, peer);
+    }, wait);
+  }
+
   close(id: string) {
-    clearInterval(this.peers.get(id)?.retry);
+    const peer = this.peers.get(id);
+    clearTimeout(peer?.retry);
+    clearTimeout(peer?.stall);
     this.peers.get(id)?.pc.close();
     this.peers.delete(id);
     this.early.delete(id);

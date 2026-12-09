@@ -37,6 +37,9 @@ async function room(browser: Browser, baseURL: string | undefined, names: string
 const camera = (p: Page) => p.getByRole("button", { name: "Camera", exact: true });
 const mic = (p: Page) => p.getByRole("button", { name: "Mic", exact: true });
 const videoOf = (p: Page, name: string) => p.getByLabel(`${name}'s camera`);
+// No sideways scroll, and a control at least 44px tall.
+const fits = (p: Page) => p.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+const tall = async (l: ReturnType<Page["getByRole"]>) => ((await l.boundingBox())?.height ?? 0) >= 44;
 const chip = (p: Page, name: string) => p.getByRole("listitem").filter({ hasText: name }).getByRole("img", { name: /^Microphone/ });
 // Frames are arriving: a video element knows its size only once it has decoded one.
 const playing = (video: ReturnType<typeof videoOf>) => expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.videoWidth), { timeout: 20_000 }).toBeGreaterThan(0);
@@ -117,6 +120,88 @@ test.describe("camera and microphone", () => {
     for (const p of [host, guest]) await p.context().close();
   });
 
+  test("AC-09: a second tab takes the call, the first says so, and Use the call here brings it back", async ({ browser, baseURL }) => {
+    const [host, tab1] = await room(browser, baseURL, ["Hosty", "Guesty"]);
+    await camera(tab1).click();
+    await playing(videoOf(host, "Guesty"));
+
+    // The newest tab takes the call: the first stops its camera, and nobody sees Guesty's video any more.
+    const tab2 = await tab1.context().newPage();
+    await tab2.goto(tab1.url());
+    await expect(camera(tab2)).toHaveAttribute("aria-pressed", "false");
+    await expect(tab1.getByText("The call is in your other tab")).toBeVisible();
+    await expect(camera(tab1)).toHaveCount(0);
+    await expect(mic(tab1)).toHaveCount(0);
+    await expect(videoOf(host, "Guesty")).toHaveCount(0);
+
+    // At 360px the line and the button fit, and the button is at least 44px tall.
+    await tab1.setViewportSize({ width: 360, height: 800 });
+    expect(await fits(tab1)).toBe(true);
+    expect(await tall(tab1.getByRole("button", { name: "Use the call here" }))).toBe(true);
+    await tab1.setViewportSize({ width: 1280, height: 720 });
+
+    // With the keyboard alone: the button takes focus, Enter presses it.
+    await tab1.getByRole("button", { name: "Use the call here" }).focus();
+    await tab1.keyboard.press("Enter");
+    await expect(camera(tab1)).toHaveAttribute("aria-pressed", "false");
+    await expect(tab2.getByText("The call is in your other tab")).toBeVisible();
+    await expect(camera(tab2)).toHaveCount(0);
+    await camera(tab1).click();
+    await playing(videoOf(host, "Guesty"));
+
+    // The tab that holds the call closes: the other one isn't stuck without a way back in.
+    await tab2.getByRole("button", { name: "Use the call here" }).click();
+    await expect(tab1.getByText("The call is in your other tab")).toBeVisible();
+    await tab2.close();
+    await expect(tab1.getByText("The call isn't on this tab")).toBeVisible();
+    await tab1.getByRole("button", { name: "Use the call here" }).click();
+    await expect(mic(tab1)).toHaveAttribute("aria-pressed", "false");
+
+    for (const p of [host, tab1]) await p.context().close();
+  });
+
+  test("AC-05 and AC-06: a muted player's microphone goes off and its toggle is disabled, and the ring follows the sound", async ({ browser, baseURL }) => {
+    const [host, guest] = await room(browser, baseURL, ["Hosty", "Guesty"]);
+    const ring = (p: Page) => p.getByRole("listitem").filter({ hasText: "Guesty" }).locator("[data-speaking]");
+
+    // The fake microphone beeps: the ring shows on Guesty's own page and on Hosty's, and never on the others' tiles.
+    await expect(ring(host)).toHaveCount(0);
+    await mic(guest).click();
+    await expect(chip(host, "Guesty")).toHaveAttribute("aria-label", "Microphone on");
+    await expect(ring(guest)).toBeAttached({ timeout: 15_000 });
+    await expect(ring(host)).toBeAttached({ timeout: 15_000 });
+    await camera(guest).click();
+
+    await host.getByRole("button", { name: "Manage Guesty" }).click();
+    await host.getByRole("button", { name: "Mute for 5 minutes" }).click();
+
+    // The microphone is off on every page, the button is disabled and says until when, and the camera stays on.
+    await expect(guest.getByText(/Muted until \d\d:\d\d/).first()).toBeVisible();
+    await expect(mic(guest)).toBeDisabled();
+    await expect(mic(guest)).toHaveAttribute("aria-pressed", "false");
+    await expect(chip(host, "Guesty")).toHaveAttribute("aria-label", "Microphone off");
+    await expect(chip(guest, "Guesty")).toHaveAttribute("aria-label", "Microphone off");
+    await expect(camera(guest)).toHaveAttribute("aria-pressed", "true");
+    await guest.setViewportSize({ width: 360, height: 800 });
+    expect(await fits(guest)).toBe(true);
+    expect(await tall(mic(guest))).toBe(true);
+    await guest.setViewportSize({ width: 1280, height: 720 });
+    await playing(videoOf(host, "Guesty"));
+    await expect(ring(host)).toHaveCount(0);
+    await expect(ring(guest)).toHaveCount(0);
+
+    // Unmuting brings the button back, and the microphone stays off until Guesty turns it on.
+    await host.getByRole("button", { name: "Manage Guesty" }).click();
+    await host.getByRole("button", { name: "Unmute" }).click();
+    await expect(mic(guest)).toBeEnabled();
+    await expect(mic(guest)).toHaveAttribute("aria-pressed", "false");
+    await expect(chip(host, "Guesty")).toHaveAttribute("aria-label", "Microphone off");
+    await mic(guest).click();
+    await expect(chip(host, "Guesty")).toHaveAttribute("aria-label", "Microphone on");
+
+    for (const p of [host, guest]) await p.context().close();
+  });
+
   // Six cameras at once is heavy for a laptop, so it runs with the slow tests.
   test("@slow six players each play the other five videos", async ({ browser, baseURL }) => {
     test.setTimeout(240_000);
@@ -129,3 +214,4 @@ test.describe("camera and microphone", () => {
     for (const p of pages) await p.context().close();
   });
 });
+

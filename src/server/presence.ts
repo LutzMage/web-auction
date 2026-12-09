@@ -14,7 +14,7 @@ import {
 import { normalizeRoomCode } from "@/lib/room-code";
 import { redis } from "@/lib/redis";
 import { auctionState, closeAuction, overdueAuctions, overdueBreaks, placeBid } from "./auction";
-import { callOf, clearCall, dropCallTab, enterCall, setMedia, signalRoute } from "./call";
+import { callOf, callTabRoom, clearCall, dropCallTab, enterCall, micOff, setMedia, signalRoute, takeCall } from "./call";
 import { lastMessages, sendMessage } from "./chat";
 import { gameState, nextTurn, startGame, startTurnAfterBreak } from "./game";
 import { clearGrace, GRACE_KEY, GRACE_MS, startGrace } from "./grace";
@@ -135,7 +135,12 @@ export function registerRoomHandlers(io: AppServer): void {
         }
       });
     onTargetEvent("room:transfer", transferMaster);
-    onTargetEvent("room:mute", muteMember); // called with two arguments: the mute starts on the server's clock
+    // muteMember is called with two arguments: the mute starts on the server's clock. The mic goes off before the
+    // broadcast, so the mute's own room:members shows it.
+    onTargetEvent("room:mute", muteMember, (roomId, targetId) => {
+      micOff(roomId, targetId);
+      return broadcastMembers(io, roomId);
+    });
     onTargetEvent("room:unmute", unmuteMember);
     onTargetEvent("room:ban", banMember, (roomId, targetId) => seatFreed(io, targetId, roomId));
     onTargetEvent("room:unban", unbanMember);
@@ -186,12 +191,36 @@ export function registerRoomHandlers(io: AppServer): void {
       try {
         const parsed = CallMediaPayload.safeParse(payload);
         if (!parsed.success) return ack({ ok: false, error: "invalid" });
-        const roomId = setMedia(userId, socket.id, parsed.data);
+        const roomId = callTabRoom(userId, socket.id);
         if (!roomId) return ack({ ok: false, error: "not_call_tab" });
+        if (parsed.data.mic) {
+          // No race with a mute starting: a read before its SET stores this mic before the mute's announce turns
+          // it off, since the mute commits its transaction after the SET (one more round trip) before announcing.
+          const [mutedUntil] = await mutesOf(roomId, [userId]);
+          if (mutedUntil) return ack({ ok: false, error: "muted", mutedUntil });
+        }
+        // Checked again: another tab may have taken the call during the read.
+        if (!setMedia(userId, socket.id, parsed.data)) return ack({ ok: false, error: "not_call_tab" });
         await broadcastMembers(io, roomId);
         ack({ ok: true });
       } catch (err) {
         console.error("call:media failed", err);
+      }
+    });
+
+    // "Use this tab". A socket outside its room (it never entered, or its seat freed) gets ok and changes nothing.
+    socket.on("call:here", async (ack) => {
+      if (typeof ack !== "function") return;
+      try {
+        const call = socket.data.call;
+        // Checked and taken in one tick: a seat freeing takes the socket out of the room and frees its id.
+        const taken = call && socket.rooms.has(roomChannel(call.roomId)) ? takeCall(call.roomId, userId, socket.id, call.callId) : null;
+        if (!call || !taken) return ack({ ok: true });
+        if (taken.moved) io.to(taken.moved).emit("call:moved");
+        await broadcastMembers(io, call.roomId);
+        ack({ ok: true });
+      } catch (err) {
+        console.error("call:here failed", err);
       }
     });
 
@@ -246,7 +275,7 @@ async function enterRoom(
   socket.join(channel);
   // Still the same tick as the disconnected check: a dead socket never takes the call. Before the read below, so
   // the snapshot and the room's room:members carry this tab's call.
-  enterCall(io, seat.roomId, userId, socket.id, entry.callId, entry.fresh);
+  const moved = enterCall(io, seat.roomId, userId, socket.id, entry.callId, entry.fresh);
   await clearGrace(seat.roomId, userId);
 
   // Read after the join: a message, start or sale from here on is either in this read or broadcast to this socket.
@@ -262,6 +291,9 @@ async function enterRoom(
     dropCallTab(userId, socket.id); // its clearCall may have run before this tab took the call
     return { ok: false, error: "no_seat" };
   }
+  socket.data.call = { roomId: seat.roomId, callId: entry.callId };
+  // Unless a call:here gave the call back during the read.
+  if (moved && callTabRoom(userId, socket.id)) io.to(moved).emit("call:moved");
   socket.to(channel).emit("room:members", people);
   return { ok: true, snapshot: { code: seat.code, ...people, messages, auction, game } };
 }

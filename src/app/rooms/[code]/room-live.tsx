@@ -304,7 +304,7 @@ export function RoomLive({
     };
   }, [live, code, me, callId, router, flush, updateOutbox, applyAuction, applyGame, announceTurn]);
 
-  const call = useCall({ me, callId, members, entries });
+  const call = useCall({ me, callId, members, entries, now });
 
   // Grid areas, without moving markup: stacked, the order is the game, the players, then the chat, so faces stay near the
   // auction on a phone. From 860px up the game and the chat share the first row at 3 : 2, and the players take the full

@@ -36,16 +36,16 @@ Owners: **user**, **lead**, **backend** (backend developer), **frontend** (front
 
 ## Phase 3: Mute, speaking, tabs, drops and a second device
 
-- [ ] **backend:** Mute: the `muted` refusal, and `mic` off when a mute starts.
-- [ ] **backend:** `call:here` and `call:moved`.
-- [ ] **backend:** The tunnel setup: `allowedDevOrigins`, the forwarded headers in the session check, and `AUTH_TRUST_HOST` in `.env.example`.
-- [ ] **backend:** Tests: `muted`, a mute turning `mic` off, a second fresh tab taking the call, `call:here`, and an id held by another user.
-- [ ] **frontend:** Mute on the page: the disabled Mic toggle, the page's own microphone off, and other pages silencing a muted player.
-- [ ] **frontend:** The speaking ring with its 400 ms hold.
-- [ ] **frontend:** The older tab's line and **Use the call here**, and "Can't connect to their video and sound" with retries.
-- [ ] **frontend:** Announcements, keyboard use, 360px and 200% zoom for every new control.
-- [ ] **frontend:** `e2e/call.spec.ts`: a second tab moves the call, and a muted player's toggle is disabled.
-- [ ] **qa:** Run the gates.
+- [x] **backend:** Mute: the `muted` refusal, and `mic` off when a mute starts.
+- [x] **backend:** `call:here` and `call:moved`.
+- [x] **backend:** The tunnel setup: `allowedDevOrigins`, the forwarded headers in the session check, and `AUTH_TRUST_HOST` in `.env.example`.
+- [x] **backend:** Tests: `muted`, a mute turning `mic` off, a second fresh tab taking the call, `call:here`, and an id held by another user.
+- [x] **frontend:** Mute on the page: the disabled Mic toggle, the page's own microphone off, and other pages silencing a muted player.
+- [x] **frontend:** The speaking ring with its 400 ms hold.
+- [x] **frontend:** The older tab's line and **Use the call here**, and "Can't connect to their video and sound" with retries.
+- [x] **frontend:** Announcements, keyboard use, 360px and 200% zoom for every new control.
+- [x] **frontend:** `e2e/call.spec.ts`: a second tab moves the call, and a muted player's toggle is disabled.
+- [x] **qa:** Run the gates.
 - [ ] **user:** Check AC-03, AC-05, AC-06, AC-08, AC-09 and AC-12 by hand.
 
 ## Phase 4: Documentation

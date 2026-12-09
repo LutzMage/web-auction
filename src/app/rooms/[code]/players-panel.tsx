@@ -68,22 +68,47 @@ export function PlayersPanel({
         <h2 id="players-heading" tabIndex={-1} className="font-display text-lg font-semibold">
           Players · {members.length} of 6
         </h2>
-        {call && (
-          <div className="flex gap-2.5">
-            <CallToggle label="Mic" state={call.toggles.mic} onClick={() => void call.toggle("mic")}>
-              <MicIcon off={call.toggles.mic !== "on"} />
-            </CallToggle>
-            <CallToggle label="Camera" state={call.toggles.camera} onClick={() => void call.toggle("camera")}>
-              <CameraIcon off={call.toggles.camera !== "on"} />
-            </CallToggle>
-          </div>
-        )}
+        {call &&
+          (call.away ? (
+            // Another tab (or nobody) holds the call: no toggles here, only the way back in.
+            <button type="button" onClick={call.takeCall} className={secondaryButtonCompact}>
+              Use the call here
+            </button>
+          ) : (
+            <div className="flex gap-2.5">
+              {/* Disabled while muted: the line below says until when, and the button points to it. */}
+              <CallToggle
+                label="Mic"
+                state={call.toggles.mic}
+                disabled={!!call.mutedUntil}
+                describedBy={call.mutedUntil ? "call-muted" : undefined}
+                onClick={() => void call.toggle("mic")}
+              >
+                <MicIcon off={call.toggles.mic !== "on"} />
+              </CallToggle>
+              <CallToggle label="Camera" state={call.toggles.camera} onClick={() => void call.toggle("camera")}>
+                <CameraIcon off={call.toggles.camera !== "on"} />
+              </CallToggle>
+            </div>
+          ))}
       </div>
       {/* Always mounted so screen readers announce it when the text appears. Danger pair from the guidelines. */}
       <div role="status" className="flex flex-col gap-2">
         {notice && <p className="rounded-chip bg-mint p-3 text-sm font-semibold text-ink">{notice}</p>}
         {/* Why the camera or microphone didn't turn on. The warning pair from the guidelines. */}
         {call?.notice && <p className="rounded-chip bg-lemon p-3 text-sm font-semibold text-warning">{call.notice}</p>}
+        {/* The live region announces both when they appear: the call moving, and a mute turning the microphone off. */}
+        {call?.away && (
+          <p className="rounded-chip bg-mint p-3 text-sm font-semibold text-ink">
+            {members.find((m) => m.userId === me)?.call ? "The call is in your other tab" : "The call isn't on this tab"}
+          </p>
+        )}
+        {call?.mutedUntil && !call.away && (
+          <p id="call-muted" className="rounded-chip bg-bubblegum p-3 text-sm font-semibold text-ink">
+            Muted until {time(call.mutedUntil)}
+            <span className="sr-only">. Your microphone is off.</span>
+          </p>
+        )}
         {refusal && <p className="rounded-chip bg-danger-soft p-3 text-sm font-semibold text-danger">{refusal}</p>}
         {reconnecting && (
           <p className="rounded-chip bg-danger-soft p-3 text-sm font-semibold text-danger">
@@ -101,12 +126,20 @@ export function PlayersPanel({
         {members.map((m, i) => {
           // Ours comes from the local stream; everyone else's, from their connection.
           const stream = m.call?.camera ? (m.userId === me ? call?.localCamera : call?.remoteVideo[m.call.id]) : null;
+          // The ring needs the microphone on (the server's word, not the page's) and no mute. It's decorative.
+          const talking = !!m.call?.mic && !isMuted(m.mutedUntil, now) && !!call?.speaking.has(m.call.id);
+          const cantConnect = !!m.call && m.userId !== me && !!call?.failing[m.call.id];
           return (
           <li key={m.userId} className="flex min-w-0 flex-col gap-2 rounded-[18px] bg-surface-soft p-1.5">
             {/* The view. Phase 2 puts the player's video here; for now it's the avatar, which is decorative: the name below is the content. */}
+            <div className="relative rounded-[14px]">
             <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden rounded-[14px] bg-page">
               {/* The video shows while the server says the camera is on, never from track events: a page can't fake it. */}
-              {stream ? (
+              {cantConnect ? (
+                <p className="absolute inset-0 flex items-center justify-center bg-danger-soft p-3 text-center text-sm font-semibold text-danger">
+                  Can&apos;t connect to their video and sound
+                </p>
+              ) : stream ? (
                 <VideoView stream={stream} mirrored={m.userId === me} label={`${m.name}'s camera`} />
               ) : (
                 <span
@@ -128,6 +161,15 @@ export function PlayersPanel({
                 >
                   <MicIcon off={!m.call?.mic} small />
                 </span>
+              )}
+            </div>
+              {/* A 3px success ring with a 2px gap, outside the view (which clips). It only turns on and off: no motion. */}
+              {talking && (
+                <span
+                  aria-hidden="true"
+                  data-speaking="true"
+                  className="pointer-events-none absolute inset-0 rounded-[14px] shadow-[0_0_0_2px_var(--color-surface-soft),0_0_0_5px_var(--color-success)]"
+                />
               )}
             </div>
             <div className="flex min-w-0 flex-col gap-1.5 px-1.5 pb-1.5">
@@ -222,12 +264,28 @@ function Presence({ online }: { online: boolean }) {
 
 // Mic and Camera: the label never changes, the icon and the fill show the state. Off is the secondary button; on is
 // brand-soft with a brand border and a brand-deep ledge.
-function CallToggle({ label, state, onClick, children }: { label: string; state: Toggle; onClick: () => void; children: React.ReactNode }) {
+function CallToggle({
+  label,
+  state,
+  disabled,
+  describedBy,
+  onClick,
+  children,
+}: {
+  label: string;
+  state: Toggle;
+  disabled?: boolean;
+  describedBy?: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
   const on = state === "on";
   return (
     <button
       type="button"
       onClick={onClick}
+      disabled={disabled}
+      aria-describedby={describedBy}
       aria-pressed={on}
       aria-busy={state === "asking"}
       className={

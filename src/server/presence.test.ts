@@ -848,7 +848,9 @@ describe("the call", () => {
 
   test("a reconnect with the same callId keeps the call, before or after the server sees the old socket go", async () => {
     const { code, master, ana, ids, tabs } = await callRoom();
-    // Before: the old socket is still connected when the new one enters.
+    // Before: the old socket is still connected when the new one enters. It's the same tab: no call:moved.
+    let moved = false;
+    tabs.ana.on("call:moved", () => (moved = true));
     const { client: again } = await enterCall(ana, code, ids.ana, false, tabs.hosty);
     const seen = nextMembers(tabs.hosty);
     expect(await again.emitWithAck("call:media", { camera: true, mic: true })).toEqual({ ok: true });
@@ -859,6 +861,7 @@ describe("the call", () => {
     const still = nextMembers(tabs.hosty);
     expect(await again.emitWithAck("call:media", { camera: true, mic: false })).toEqual({ ok: true });
     expect(callIn(await still, ana)).toEqual({ id: ids.ana, camera: true, mic: false });
+    expect(moved).toBe(false);
 
     // After: the call tab's socket goes, and the room hears its call end. The same tab comes back and takes it again.
     const ended = nextMembers(tabs.hosty);
@@ -981,5 +984,85 @@ describe("the call", () => {
     expect(after.ok && callIn(after.snapshot.members, ana)).toBeNull();
     await settle();
     expect(toHosty).toEqual([]);
+  });
+
+  const nextMoved = (client: Client) => new Promise<void>((resolve) => client.once("call:moved", () => resolve()));
+
+  test("a second fresh tab takes the call, and the tab that held it gets call:moved", async () => {
+    const { code, ana, tabs } = await callRoom();
+    const newer = id();
+    const moved = nextMoved(tabs.ana);
+    const { client: newTab } = await enterCall(ana, code, newer, true, tabs.hosty);
+    await moved;
+    expect(await tabs.ana.emitWithAck("call:media", { camera: true, mic: false })).toEqual({ ok: false, error: "not_call_tab" });
+    expect(await newTab.emitWithAck("call:media", { camera: true, mic: false })).toEqual({ ok: true });
+  });
+
+  test("call:here moves the call back, camera and mic off, and the tab that held it gets call:moved", async () => {
+    const { code, ana, ids, tabs } = await callRoom();
+    const { client: newTab } = await enterCall(ana, code, id(), true, tabs.hosty);
+    const seen = nextMembers(tabs.hosty);
+    expect(await newTab.emitWithAck("call:media", { camera: true, mic: true })).toEqual({ ok: true });
+    await seen;
+
+    const moved = nextMoved(newTab);
+    const back = nextMembers(tabs.hosty);
+    expect(await tabs.ana.emitWithAck("call:here")).toEqual({ ok: true });
+    await moved;
+    expect(callIn(await back, ana)).toEqual({ id: ids.ana, camera: false, mic: false });
+    expect(await tabs.ana.emitWithAck("call:media", { camera: false, mic: true })).toEqual({ ok: true });
+    expect(await newTab.emitWithAck("call:media", { camera: true, mic: true })).toEqual({ ok: false, error: "not_call_tab" });
+  });
+
+  test("call:here from a socket that never entered, or whose seat has gone, answers ok and changes nothing", async () => {
+    const { code, master, ana, tabs } = await callRoom();
+    const [stranger] = await newPlayers(1);
+    let broadcast = false;
+    const strangerTab = await connect(stranger);
+    expect(await strangerTab.emitWithAck("call:here")).toEqual({ ok: true });
+
+    const left = nextMembers(tabs.hosty);
+    await freeSeat(io, ana);
+    await left;
+    tabs.hosty.once("room:members", () => (broadcast = true));
+    expect(await tabs.ana.emitWithAck("call:here")).toEqual({ ok: true });
+    await settle();
+    expect(broadcast).toBe(false);
+    expect(await joinRoom(ana, code)).toMatchObject({ ok: true });
+    const { reply } = await enterCall(master, code, id(), false, tabs.hosty);
+    expect(reply.ok && callIn(reply.snapshot.members, ana)).toBeNull();
+  });
+
+  test("during a mute, call:media with the mic on is refused with mutedUntil and changes nothing; the camera still turns on", async () => {
+    const { code, master, ana, ids, tabs } = await callRoom();
+    const muted = nextMembers(tabs.hosty);
+    expect(await tabs.hosty.emitWithAck("room:mute", { userId: ana })).toEqual({ ok: true });
+    const mutedUntil = (await muted).find((m) => m.userId === ana)!.mutedUntil!;
+
+    expect(await tabs.ana.emitWithAck("call:media", { camera: true, mic: true })).toEqual({ ok: false, error: "muted", mutedUntil });
+    const { reply } = await enterCall(master, code, id(), false, tabs.hosty);
+    expect(reply.ok && callIn(reply.snapshot.members, ana)).toEqual({ id: ids.ana, camera: false, mic: false });
+    const seen = nextMembers(tabs.hosty);
+    expect(await tabs.ana.emitWithAck("call:media", { camera: true, mic: false })).toEqual({ ok: true });
+    expect(callIn(await seen, ana)).toEqual({ id: ids.ana, camera: true, mic: false });
+  });
+
+  test("a mute turns the player's mic off in its own room:members, leaves the camera, and the mic stays off after the unmute", async () => {
+    const { ana, ids, tabs } = await callRoom();
+    const on = nextMembers(tabs.hosty);
+    expect(await tabs.ana.emitWithAck("call:media", { camera: true, mic: true })).toEqual({ ok: true });
+    await on;
+
+    const muted = nextMembers(tabs.hosty);
+    expect(await tabs.hosty.emitWithAck("room:mute", { userId: ana })).toEqual({ ok: true });
+    expect((await muted).find((m) => m.userId === ana)).toMatchObject({
+      mutedUntil: expect.any(String),
+      call: { id: ids.ana, camera: true, mic: false },
+    });
+
+    const unmuted = nextMembers(tabs.hosty);
+    expect(await tabs.hosty.emitWithAck("room:unmute", { userId: ana })).toEqual({ ok: true });
+    expect((await unmuted).find((m) => m.userId === ana)).toMatchObject({ mutedUntil: null, call: { camera: true, mic: false } });
+    expect(await tabs.ana.emitWithAck("call:media", { camera: true, mic: true })).toEqual({ ok: true });
   });
 });

@@ -23,16 +23,43 @@ const state = (store.call ??= { tabs: new Map(), owners: new Map() });
  * call tab if it's fresh, already holds the call (a reconnect: same callId, new socket), or the tab that held it
  * is gone. It starts with camera and microphone off: the page reports them after each entry. An id that belongs
  * to another player gets no call. The caller makes sure the socket is still connected, in the same tick.
+ * Returns the socket of another tab, still open, that held the call until now: it must hear call:moved.
  */
-export function enterCall(io: AppServer, roomId: string, userId: string, socketId: string, callId: string, fresh: boolean): void {
+export function enterCall(io: AppServer, roomId: string, userId: string, socketId: string, callId: string, fresh: boolean): string | null {
   const owner = state.owners.get(callId);
-  if (owner !== undefined && owner !== userId) return;
+  if (owner !== undefined && owner !== userId) return null;
   state.owners.set(callId, userId);
   const held = state.tabs.get(userId);
   const holderGone = !held || held.roomId !== roomId || !io.sockets.sockets.has(held.socketId);
-  if (fresh || held?.callId === callId || holderGone) {
-    state.tabs.set(userId, { roomId, callId, socketId, camera: false, mic: false });
-  }
+  if (!(fresh || held?.callId === callId || holderGone)) return null;
+  state.tabs.set(userId, { roomId, callId, socketId, camera: false, mic: false });
+  // The same tab on a new socket (a reconnect) isn't a move: the old socket is on its way out.
+  return held && !holderGone && held.callId !== callId && held.socketId !== socketId ? held.socketId : null;
+}
+
+/**
+ * call:here: a socket already in its room takes its player's call, camera and microphone off. Null when nothing
+ * changes: it holds the call already, or its id isn't its player's any more (their seat freed, which also takes
+ * the socket out of the room). Else the socket that held the call, which must hear call:moved.
+ */
+export function takeCall(roomId: string, userId: string, socketId: string, callId: string): { moved: string | null } | null {
+  if (state.owners.get(callId) !== userId) return null;
+  const held = state.tabs.get(userId);
+  if (held?.socketId === socketId) return null;
+  state.tabs.set(userId, { roomId, callId, socketId, camera: false, mic: false });
+  return { moved: held?.socketId ?? null };
+}
+
+/** The room of the player's call when this socket is their call tab, else null. */
+export function callTabRoom(userId: string, socketId: string): string | null {
+  const tab = state.tabs.get(userId);
+  return tab?.socketId === socketId ? tab.roomId : null;
+}
+
+/** A mute started: the player's mic goes off, and stays off until the page reports it on. The camera stays. */
+export function micOff(roomId: string, userId: string): void {
+  const tab = state.tabs.get(userId);
+  if (tab?.roomId === roomId) tab.mic = false;
 }
 
 /** The member's call in this room, for the member builder. */
