@@ -2,7 +2,7 @@
 
 Web Auction looks like a board game night: soft lavender table, white cards, candy-colored buttons you want to press, and a cartoon item in the middle. It is playful, but the three things a player needs during an auction always win: **the current offer, the time left, and the Offer button**.
 
-The reference mock-up is **H · Candy pop** on the [design canvas](https://claude.ai/artifact/3omekbWKbg9Q1WT8AZicxq#artboard-Candy). Where this document and the mock-up differ, this document wins.
+The reference mock-up is **H · Candy pop** on the [design canvas](https://claude.ai/artifact/3omekbWKbg9Q1WT8AZicxq#artboard-Candy). It shows the Players panel with cameras from spec 006. [Design directions](design-directions/README.md) has a picture of it and of the seven directions it was chosen from. Where this document and the mock-up differ, this document wins.
 
 ## Principles
 
@@ -66,6 +66,7 @@ Text needs 4.5:1 (3:1 at 24px or 18.7px bold and up). Edges of controls and the 
 | `line-strong` (edge) | `surface` / `page` | 3.6 / 3.2 |
 | `brand` (focus ring) | `surface` / `page` | 5.7 / 5.1 |
 | Success / warning / danger text | their background | 4.7 / 6.0 / 5.2 |
+| `success` (speaking ring) | `surface-soft` | 5.2 |
 
 Never put `ink-soft` on coral or on player colors, and never put white text on pastels.
 
@@ -97,7 +98,10 @@ Two Google fonts, loaded with `next/font/google`:
 - **4px base.** Use 4, 8, 12, 16, 20, 24, 28. Nothing in between.
 - **Page:** max width 1232px, centered. Padding 24px from 640px up, 16px below.
 - **Cards:** padding 20–26px. Gap between cards 16–20px. Gap inside a card 12–22px.
-- **Room layout:** a main column (item, timer, current offer, offer form) and a side column (players, chat), about 3 : 2. Below about 860px they stack in that order.
+- **Room layout:**
+  - A main column (item, timer, current offer, offer form) and a side column (chat), about 3 : 2.
+  - The Players panel runs the full width below both.
+  - Below about 860px they stack: the game, the Players panel, then the chat.
 - **Phones (360px and up):** no horizontal scrolling. The timer badge shrinks to 88px and the hero number to 44px. The offer form should stay reachable without scrolling back up, for example as a bar fixed to the bottom of the screen during an auction.
 
 ## Shape and depth
@@ -136,7 +140,17 @@ Two Google fonts, loaded with `next/font/google`:
 
 **Current offer panel.** `page` background inside the item card. The amount in Fredoka 56 `brand-strong`, then the bidder's avatar and "by Ana".
 
-**Player row.** `surface-soft` background, 16px radius: avatar, name, "online" or "away" with item count, optional "Marked" tag, money on the right. Away players also show the word "away", not only a faded look.
+**Player tile.** The Players panel shows one tile per player, in seat order, in a single row of six slots (12px gap). With fewer than 6 players, the last slots stay empty, so tiles keep their size. On narrower screens the row wraps: three per row on tablets, two on phones. Each tile has a `surface-soft` background, an 18px radius and 6px padding.
+- **The view,** on top: 4:3 with a 14px radius. With the camera on, the video fills it, and the player's own video is mirrored. With the camera off, it shows the seat's 64px avatar on `page`.
+- **On the view:** "You" (white) and "Marked" (bubblegum) pills at the top left. A 28px white microphone chip sits at the bottom right, with a crossed-out icon when the microphone is off. Its text alternative says the state ("Microphone off").
+- **Under the view:** the name, with the money right-aligned. Then "online" or "away" with the item count. Then the tags that already exist: "Room master", "Done", "Out of money", "Watching", "Muted until 21:45". The room master's **Manage** button runs the full width at the bottom.
+- **Away players** fade their avatar and also show the word "away", not only the faded look.
+- **Speaking:** a 3px `success` ring around the view, with a 2px `surface-soft` gap. It's decorative (`aria-hidden`), since the sound itself says who's speaking.
+
+**Mic and camera toggles.** The player's own **Mic** and **Camera** buttons sit in the Players panel heading, with `aria-pressed`. Their label never changes: the icon and the fill show the state.
+- **Off:** the secondary button, with a crossed-out icon.
+- **On:** `brand-soft` fill, a 2px `brand` border, a `brand-deep` ledge, and `brand-deep` text and icon.
+- They don't use the primary style, so a camera left on never competes with the Offer button.
 
 **Chat.**
 - The list is an `ol` with `role="log"`.

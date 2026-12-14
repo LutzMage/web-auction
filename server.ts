@@ -1,24 +1,15 @@
-import { createServer, type IncomingHttpHeaders } from "node:http";
+import { createServer } from "node:http";
 import next from "next";
 import { Server } from "socket.io";
 import { setIo, type AppServer } from "./src/server/io";
 import { seedBreaks } from "./src/server/game";
 import { registerRoomHandlers, seedGrace, startGameSweep, startGraceSweep } from "./src/server/presence";
+import { sessionUser } from "./src/server/session";
 
 const port = Number(process.env.PORT ?? 3000);
 const dev = process.env.NODE_ENV !== "production";
 const app = next({ dev });
 const handle = app.getRequestHandler();
-
-// Ask Auth.js (our own /api/auth/session) who owns the cookie, so session logic lives in one place.
-// shortcut: one local HTTP call per socket connection; decode the session cookie directly if connects get hot.
-async function sessionUser(headers: IncomingHttpHeaders) {
-  const res = await fetch(`http://localhost:${port}/api/auth/session`, {
-    headers: { cookie: headers.cookie ?? "" },
-  });
-  const session = await res.json();
-  return session?.user ?? null;
-}
 
 app.prepare().then(async () => {
   const httpServer = createServer(handle);
@@ -29,7 +20,7 @@ app.prepare().then(async () => {
 
   io.use(async (socket, next) => {
     try {
-      const user = await sessionUser(socket.handshake.headers);
+      const user = await sessionUser(socket.handshake.headers, port);
       if (!user?.id) return next(new Error("unauthorized"));
       socket.data.user = user;
       next();

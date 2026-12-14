@@ -2,7 +2,7 @@ import { io } from "next/cache";
 import Link from "next/link";
 import { Suspense } from "react";
 import { auth, signIn } from "@/auth";
-import { primaryButton, secondaryButton } from "@/components/button-styles";
+import { primaryButton, secondaryButtonCompact } from "@/components/button-styles";
 import { joinErrorMessage } from "@/components/join-error";
 import { SubmitButton } from "@/components/submit-button";
 import { isRoomCode, normalizeRoomCode } from "@/lib/room-code";
@@ -13,10 +13,12 @@ import { RoomLive } from "./room-live";
 import { JoinRoomForm } from "./join-room-form";
 
 const card = "flex flex-col gap-4 rounded-card bg-surface p-5 shadow-card sm:p-6";
+// The one-card states (sign in, no such room, loading) keep a narrow column inside the wide page.
+const narrow = `${card} mx-auto w-full max-w-xl`;
 
 export default function RoomPage({ params }: { params: Promise<{ code: string }> }) {
   return (
-    <main className="mx-auto flex min-h-dvh max-w-xl flex-col justify-center gap-4 p-4 sm:p-6">
+    <main className="mx-auto flex min-h-dvh w-full max-w-[1232px] flex-col justify-center gap-5 p-4 sm:p-6">
       <Suspense fallback={<RoomSkeleton />}>
         <Room params={params} />
       </Suspense>
@@ -27,7 +29,7 @@ export default function RoomPage({ params }: { params: Promise<{ code: string }>
 // "Loading" is the same shape as the content: a header block and a few player rows.
 function RoomSkeleton() {
   return (
-    <div className={card} aria-busy="true">
+    <div className={narrow} aria-busy="true">
       <p className="sr-only">Loading room…</p>
       <div className="h-12 rounded-chip bg-surface-soft" />
       {[0, 1, 2].map((i) => (
@@ -44,7 +46,7 @@ async function Room({ params }: { params: Promise<{ code: string }> }) {
 
   if (!session?.user?.id) {
     return (
-      <section className={card}>
+      <section className={narrow}>
         <h1 className="font-display text-2xl font-bold">Sign in to join this room</h1>
         <p className="text-ink-soft">You need a nickname before you can sit at the table. We&apos;ll bring you back here.</p>
         <form
@@ -63,7 +65,7 @@ async function Room({ params }: { params: Promise<{ code: string }> }) {
   const room = isRoomCode(code) ? await getOpenRoom(code) : null;
   if (!room) {
     return (
-      <section className={card}>
+      <section className={narrow}>
         <h1 className="font-display text-2xl font-bold">This room doesn&apos;t exist or has closed</h1>
         <p className="text-ink-soft">Check the code with whoever invited you, or start a new room.</p>
         <Link href="/" className={`${primaryButton} self-start`}>
@@ -82,25 +84,38 @@ async function Room({ params }: { params: Promise<{ code: string }> }) {
 
   return (
     <>
-      <header className={`${card} sm:flex-row sm:items-center sm:justify-between`}>
-        <h1 className="font-display text-sm font-semibold text-ink-soft">
-          Room code
-          <span data-testid="room-code" className="block text-4xl font-bold tracking-[0.12em] text-ink">
-            {room.code}
+      {/* No card: one slim row on the page background that wraps when it's narrow. The name isn't a link, so a seated
+          player can't leave the room by accident. */}
+      <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* The logo mark: a gavel on a raised brand tile. Decorative. */}
+          <span aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-b-4 border-brand-deep bg-brand">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M14 4l6 6M11 7l6 6M8.5 9.5l6 6M4 20l7-7" />
+            </svg>
           </span>
-        </h1>
-        <div className="flex flex-wrap gap-3">
+          <span className="font-display text-2xl font-bold">Web Auction</span>
+          <h1 className="rounded-full bg-surface px-3.5 py-1.5 text-sm font-semibold">
+            Room{" "}
+            <span data-testid="room-code" className="font-display font-bold tracking-[0.12em]">
+              {room.code}
+            </span>
+          </h1>
+        </div>
+        <div className="flex gap-2.5">
           <CopyCodeButton code={room.code} />
           {seated && (
             <form action={leaveRoom}>
-              <SubmitButton className={secondaryButton}>Leave room</SubmitButton>
+              <SubmitButton className={secondaryButtonCompact}>
+                Leave<span className="sr-only"> room</span>
+              </SubmitButton>
             </form>
           )}
         </div>
       </header>
 
       {!seated && (
-        <section className={card} aria-label={banned ? "Banned" : "Join this room"}>
+        <section className={`${card} min-[860px]:w-3/5`} aria-label={banned ? "Banned" : "Join this room"}>
           {banned ? (
             <>
               <h2 className="font-display text-xl font-bold">You were banned from this room</h2>

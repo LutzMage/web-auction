@@ -10,12 +10,12 @@ export function ManageMenu({ userId, name, children }: { userId: string; name: s
   // A custom property carries the anchor name (it must be a dashed ident) to both the button and the menu, see globals.css.
   const anchor = { "--anchor": `--m-${userId}` } as React.CSSProperties;
   return (
-    <div style={anchor}>
+    <div style={anchor} className="w-full">
       <button
         type="button"
         id={manageButtonId(userId)}
         popoverTarget={menuId}
-        className={`${secondaryButton} manage-button px-4 text-sm`}
+        className={`${secondaryButton} manage-button w-full px-4 text-sm`}
       >
         {/* The visible word is short; the name makes each button in the list distinct for screen readers. */}
         Manage<span className="sr-only"> {name}</span>

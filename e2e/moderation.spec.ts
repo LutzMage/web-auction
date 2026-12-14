@@ -206,7 +206,7 @@ test.describe("room master tools: remaining acceptance criteria", () => {
       const { io } = await import("/socket.io/socket.io.esm.min.js");
       const s = io();
       return await new Promise((resolve) => {
-        s.emit("room:enter", { code: "${code}" }, ({ snapshot }) => {
+        s.emit("room:enter", { code: "${code}", callId: crypto.randomUUID(), fresh: false },({ snapshot }) => {
           const bruno = snapshot.members.find((m) => m.name === "Bruno");
           s.emit("room:ban", { userId: bruno.userId }, (r) => { s.disconnect(); resolve(r); });
         });

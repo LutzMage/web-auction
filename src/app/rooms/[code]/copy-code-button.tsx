@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { secondaryButton } from "@/components/button-styles";
+import { secondaryButtonCompact } from "@/components/button-styles";
 
 export function CopyCodeButton({ code }: { code: string }) {
   const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
@@ -18,7 +18,7 @@ export function CopyCodeButton({ code }: { code: string }) {
 
   return (
     <>
-      <button type="button" onClick={copy} className={secondaryButton}>
+      <button type="button" onClick={copy} className={secondaryButtonCompact}>
         {status === "copied" ? "Copied" : "Copy code"}
       </button>
       {/* Always mounted so screen readers announce the text change; the button label alone isn't a live region. */}
