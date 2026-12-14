@@ -16,13 +16,13 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 1: The reader and the eval
 
-- [ ] **backend:** `src/server/auction-master.ts`: the fixed prompt prefix, the reading schema, the call to Strata with the plan's settings, and every failure as a failed read.
-- [ ] **backend:** Tests with `fetch` mocked: a reading with its tokens, each failure, an answer outside the schema, the abort signal.
-- [ ] **backend:** `evals/auction-master/cases.json`: at least 80 cases, about half Spanish, covering every group in the spec.
-- [ ] **backend:** `evals/auction-master/run.ts` and `npm run eval`: a warm-up read first, then invented offers, wrong amounts, missed offers, time per read and tokens, with a non-zero exit below the bar.
-- [ ] **user:** Review the cases, and keep Strata running for the runs.
-- [ ] **backend:** Run the eval until it meets the bar. Move to the next model only with the user's OK.
-- [ ] **qa:** Run the gates.
+- [x] **backend:** `src/server/auction-master.ts`: the fixed prompt prefix, the reading schema, the call to Strata with the plan's settings, and every failure as a failed read.
+- [x] **backend:** Tests with `fetch` mocked: a reading with its tokens, each failure, an answer outside the schema, the abort signal.
+- [x] **backend:** `evals/auction-master/cases.json`: at least 80 cases, about half Spanish, covering every group in the spec.
+- [x] **backend:** `evals/auction-master/run.ts` and `npm run eval`: a warm-up read first, then invented offers, wrong amounts, missed offers, time per read and tokens, with a non-zero exit below the bar.
+- [x] **user:** Review the cases, and keep Strata running for the runs.
+- [x] **backend:** Run the eval until it meets the bar. Move to the next model only with the user's OK.
+- [x] **qa:** Run the gates.
 - [ ] **user:** Check AC-13 and the timing, and approve moving to phase 2.
 
 ## Phase 2: Offers from the chat

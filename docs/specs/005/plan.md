@@ -96,6 +96,18 @@ The model reads a message on its own. Nothing in the game changes yet.
 
 **Done when:** AC-13 passes: the eval meets the bar. The timing is reported, and if more than 1 read in 10 takes over 3 seconds, you decide what to do before phase 2.
 
+### Phase 1 eval (2026-12-14)
+
+One run with SQ-10, met the bar on the first try, exit code 0.
+
+| What | Result |
+| --- | --- |
+| Cases | 92, 56 of them offers, 49 in Spanish |
+| Invented offers, wrong amounts, missed offers, failed reads | 0, 0, 0, 0 |
+| Wrong language (outside the bar) | 4: "500", "$700" and "1k" in a Spanish room read as English; "fuor hundred" read as Spanish |
+| Time per read | median 1.28 s, 90th percentile 1.38 s. 1 of 92 over 3 s (4.1 s, read 41, where the kept prefix was rebuilt) |
+| Tokens per read | about 2,300 in, 2,170 of them reused, 26 out |
+
 ## Phase 2: Offers from the chat
 
 The server reads active players' messages during auctions, applies offers in arrival order, and answers in the chat.
