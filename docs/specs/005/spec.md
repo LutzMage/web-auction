@@ -2,7 +2,7 @@
 
 | Author | Spec ID | Status | Branch | Last Updated |
 | --- | --- | --- | --- | --- |
-| Camilo C. Pacheco | 005 | In progress | `feature/auction-master-in-chat` | 2026-12-13 |
+| Camilo C. Pacheco | 005 | Done | `feature/auction-master-in-chat` | 2026-12-14 |
 
 ## Summary
 
@@ -59,6 +59,8 @@ As the intent puts it: **the auction master decides what a player meant, the ser
 - **Cancelling** makes the previous offer current again, from the chat or the bid box, or leaves no offer. The countdown restarts at 10 seconds. The auction master says so in the chat.
 - Pressing it again walks back one more offer, while the current one still came from the chat.
 - The cancelled player's message stays in the chat. Only the offer is undone.
+- **Not once the countdown has ended**, including while the sale waits for reads: the sale is due, and a cancel would bring back an auction that's over. The button hides then, and a cancel that arrives anyway gets `no_auction`. (Found in the build.)
+- **Cancel works whatever the switch says.** If the server restarts with the auction master off while an offer from the chat is current, the room master can still undo it; only the line is skipped.
 
 ### The auction master's lines
 
@@ -80,6 +82,8 @@ Lines are **fixed templates**, filled in by the server in Spanish or English. Wr
 - A line about a message uses that message's language.
 - **Turn, cancel and sale lines** use the language of the last message the auction master read in the room, and English until it has read one.
 - With no offer left after a cancel, the second sentence reads "No offers now." / "No hay ofertas."
+- A sale line is skipped when **Next card** has already started the next turn by the time it would post; that turn's line follows instead. (Found in the build.)
+- The auction master's own lines count among the room's last 10 messages that the model sees with each read. The eval's cases don't include lines, so the eval doesn't measure their effect. (Found in the build.)
 
 ### Load
 
@@ -108,6 +112,7 @@ sequenceDiagram
 
 - **A local model, served by [Strata](https://github.com/Niko1221/Strata).** Strata runs open models on consumer graphics cards and serves them with an OpenAI-style API (`/v1/chat/completions`). It runs on the user's PC, natively on Windows, where the graphics card is. Reads cost no money and need no account.
 - **Reached through a Cloudflare tunnel.** Strata listens on this computer only (port 8080) and requires an API key. `cloudflared` in WSL opens a quick tunnel to it (`cloudflared tunnel --url http://localhost:8080`): WSL shares Windows' localhost (mirrored networking in `.wslconfig`), so the tunnel reaches Strata on Windows. Our server takes the tunnel's address and the key from `.env` (`AUCTION_MASTER_URL` and `AUCTION_MASTER_KEY`), so the game server can reach the model wherever the game server runs. A quick tunnel gets a new address every time it starts, so `.env` gets the new one then.
+  - **In development the tunnel isn't needed.** The game server and Strata run on the same PC, so `AUCTION_MASTER_URL` is `http://localhost:8080`. The tunnel is for a game server that runs somewhere else. During the build Cloudflare refused new quick tunnels (HTTP 429), so every check, the eval and the manual acceptance used localhost.
 - **One request per message read, from our server only.** It's a plain `fetch` to `/v1/chat/completions`, with no SDK: the OpenAI-style API is the one most local model servers speak. Changing the model changes nothing in code. Changing the engine also means dropping the two Strata-only fields below.
 - **Model: Inkling-2-Mini, in its SQ-10 build (10.5 GB).** This PC has an RTX 3060 with 12 GB and 16 GB of memory. Strata's own planner, run with those numbers, puts SQ-10 on the card (about 6.5 GB of its experts) and in memory (about 2 GB), with nothing read from the SSD, however much memory is free when Strata starts.
   - **SQ-20 was tried first and is too slow here.** It's 19.4 GB, and Strata keeps 4.5 GB of memory for Windows and leaves 1.5 GB free. So about a third of the model streamed from the SSD, and Strata's own drafting test ran at roughly one token a second. A read writes 20 to 30 tokens.
@@ -159,7 +164,7 @@ Owned by the DB expert.
 | Table | Change | Why |
 | --- | --- | --- |
 | `messages` | `user_id` becomes nullable: null marks an auction master line | Lines are stored with players' messages, so a reload shows them in order among the last 50, with no second list to merge. |
-| `readings` | New: `id`, `message_id` → `messages`, `game_id` → `games`, `result` (`offer`, `not_offer`, `unclear` or `failed`), `amount`, `language`, `verdict` (`accepted` or the refusal reason, null when there was no offer), `input_tokens`, `cache_read_tokens` (the reused prompt tokens, null when Strata doesn't report them), `output_tokens`, `latency_ms`, `created_at` | One row per read. A game's load is a sum, and a misread message can be turned into an eval case. |
+| `readings` | New: `id`, `message_id` → `messages`, `game_id` → `games`, `result` (`offer`, `not_offer`, `unclear` or `failed`), `language`, `failure` (the reader's reason when `result` is `failed`: `timeout`, `unreachable`, `wrong_key`, `structured_output_failed`, `http_error` or `bad_shape`; added in the build), `amount` as a `bigint` (the amount as the model read it, before the checks: "a trillion" must still save), `verdict` (`accepted` or the refusal reason, null when there was no offer), `input_tokens`, `cache_read_tokens` (the reused prompt tokens, null when Strata doesn't report them), `output_tokens`, `latency_ms`, `created_at` | One row per read. A game's load is a sum, and a misread message can be turned into an eval case. |
 
 - **Live state stays in Redis**, as in spec 003. The auction gains two things: where the current offer came from (`chat` or `bid_box`), and the earlier offers that **Cancel last offer** returns to. The reads and bid box offers waiting their turn stay in the server's memory (see Technologies).
 
@@ -171,7 +176,7 @@ New and changed events (in `src/lib/events.ts`):
 | --- | --- | --- | --- |
 | `chat:message` | server → room | A message gains `from`: `player` or `auction_master`. An auction master line has no `userId`, and its name is "Auction master" | |
 | `auction:state` | server → room | A running auction gains `offerFrom`: `chat`, `bid_box`, or null with no offer. It also gains `reading`: true while its countdown has ended and the sale waits for messages still being read | |
-| `auction:cancel` | client → server | none | `ok`, or an error: `not_master`, `no_auction`, `not_from_chat` |
+| `auction:cancel` | client → server | none | `ok`, or an error: `not_master`, `no_auction` (also once the countdown has ended), `not_from_chat` |
 | `room:enter` | client → server | unchanged | The last 50 messages include the auction master's lines |
 
 ## UI behavior

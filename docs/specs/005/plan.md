@@ -43,6 +43,18 @@ These fill in details the spec leaves to the build.
 | Tests without the model | Vitest tests pass a fake reader to the queue and the handlers, and the reader's own tests mock `fetch`. No test in the gates calls Strata, and no end-to-end test covers the auction master: the e2e dev server runs with it off. The pages' new parts are checked by hand in phase 6 | Reads depend on your PC, Strata and the tunnel, so the gates stay steady without them. |
 | The eval | The cases live in `evals/auction-master/cases.json`, each with its context and expected reading. `npm run eval` runs `evals/auction-master/run.ts` with the game's reader, one case at a time, as players' reads mostly come. It prints invented offers, wrong amounts, missed offers (expected-unclear read as an offer counts as invented), the time per read (median, 90th percentile) and the tokens. It exits non-zero when the bar isn't met. You review the cases before the first run | The spec's bar. It needs Strata running on your PC, so it's run by hand. |
 
+### What the build changed
+
+| Topic | What changed | Why |
+| --- | --- | --- |
+| Where the code lives | `src/server/chat-offers.ts` was added: the switch (`readerFromEnv`), the warm-up, `readChat` (is the message readable, the context, the read, applying it in its turn), `sayToRoom` (every line goes through it and never throws), the `readings` rows, the "can't read" line once per auction, the room's language in memory, and `logGameTotals` | It keeps the reading logic out of `presence.ts`. `auction-master.ts` only says what a message meant. |
+| `readings` | Gained `failure`, the reader's reason when `result` is `failed`. `amount` became `bigint` (migration 0009) | The reader already returns a reason, and an amount like "a trillion" must still save. |
+| Reused tokens | `null` when Strata doesn't report them, not 0. The eval counts a missing value as 0 in its sums and prints `?` | The spec's `cache_read_tokens` rule. |
+| A failed read in the eval | Counts toward the 5% bar, as a lost offer | You approved it with the cases: a read that fails loses the offer in a game too. |
+| Undo | The list `auction-offers:<roomId>` holds `[amount, bidderId, bidderName, offerFrom]` entries. A cancel is refused with `no_auction` once the countdown has ended, including the hold, and the button hides then. The cancel isn't queued behind reads: its Lua step orders it against offers | The sale is due by then. |
+| Lines | A sale line is skipped when **Next card** already started the next turn. The model's last 10 messages include the auction master's lines | Avoids a sale line after the next turn's line. Lines are messages in the room. |
+| The tunnel | Not used during the build: Cloudflare refused quick tunnels with a 429. `.env` points at `http://localhost:8080`, since the dev server and Strata share the PC | A tunnel is only needed when the game server runs elsewhere. |
+
 ## Phase 0: Prerequisites
 
 - **User:** merge spec 004 into `main` and create `feature/auction-master-in-chat` from it. Done already.

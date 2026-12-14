@@ -1,6 +1,6 @@
 # Web Auction
 
-A multiplayer auction game for learning real-time web development with Next.js. Players join a room by code, chat, turn on camera and microphone, and bid against a 10-second clock. The rules, goals and open questions are in [docs/intent.MD](docs/intent.MD).
+A multiplayer auction game for learning real-time web development with Next.js. Players join a room by code, chat, turn on camera and microphone, and bid against a 10-second clock, with the bid box or by typing offers in the chat for an AI auction master to read. The rules, goals and open questions are in [docs/intent.MD](docs/intent.MD).
 
 ## Stack
 
@@ -12,13 +12,15 @@ A multiplayer auction game for learning real-time web development with Next.js. 
 | [Auth.js v5](https://authjs.dev) | Guest sign-in with a nickname |
 | PostgreSQL + [Drizzle ORM](https://orm.drizzle.team) | Permanent data and migrations |
 | Redis + [ioredis](https://github.com/redis/ioredis) | Seat grace deadlines, rate limits, mutes, the running auctions and the breaks between turns |
-| [Zod](https://zod.dev) | Validates everything clients send |
+| [Zod](https://zod.dev) | Validates everything clients send, and the auction master's answers |
+| [Strata](https://github.com/Niko1221/Strata) + Inkling-2-Mini SQ-10 (optional) | The auction master: a local model on the developer's PC that reads offers from the chat. The server calls its OpenAI-style API with a plain `fetch` |
 
 ## Requirements
 
 - Linux, macOS or WSL (Ubuntu)
 - Node.js 20.9 or newer (developed on Node 24)
 - PostgreSQL and Redis
+- Optional, for the auction master: [Strata](https://github.com/Niko1221/Strata) on Windows with an NVIDIA card (developed on an RTX 3060 with 12 GB and 16 GB of memory)
 
 On Windows, the project can sit on a Windows drive (this one lives at `E:\Projects\web-auction`, which is `/mnt/e/Projects/web-auction` in WSL), but run Node and every `npm` command from WSL: `node_modules` holds Linux binaries. File watchers in WSL don't notice edits that Windows apps make on `/mnt/...` drives, so there `npm run dev` polls for changes once a second. That costs some CPU and makes reloads a little slower.
 
@@ -56,6 +58,23 @@ cloudflared tunnel --url http://localhost:3000
 
 Open the `https://….trycloudflare.com` address it prints on the other device, sign in as a guest and join by code. `npm run dev` already accepts that address: `next.config.ts` allows it in `allowedDevOrigins`, the Auth.js route (`src/app/api/auth/[...nextauth]/route.ts`) builds its URLs on the address the browser used, and the socket's session check passes on the tunnel's `x-forwarded-*` headers. Without the route's fix, a custom server hands Auth.js `localhost:3000`, and the sign-in form would send the other device to its own localhost. Only video and audio skip the tunnel, going directly between the browsers. Anyone with the address can reach your dev server, so stop the tunnel (Ctrl+C) when you're done.
 
+### The auction master (optional)
+
+During an auction, the auction master reads players' chat messages and turns offers like "make it 200" or "veinte más" into bids. It's off unless `.env` turns it on, and the game works the same without it.
+
+1. Install the Strata desktop app on Windows. It ships the `strata` command in `<install folder>\control\bin` but doesn't add it to PATH, so add that folder to your user PATH and open a new terminal.
+2. Start the model in Windows PowerShell. The first start downloads it (10.5 GB):
+   ```powershell
+   strata launch --family inkling-2-mini --model SQ-10 --context 8k --vision off --access local --port 8080 --new-key --yes --no-tui
+   ```
+   Then print its key with `strata launch --show-key` (a separate command: added to the launch, it replaces it). `--new-key` makes a new key on every start.
+3. In `.env`, uncomment the three lines `.env.example` has for it: `AUCTION_MASTER=on`, `AUCTION_MASTER_URL=http://localhost:8080` and `AUCTION_MASTER_KEY=<the key>`. Never commit the key.
+4. Restart `npm run dev`: it reads `.env` only when it starts, and logs `auction master: on` (or why it's off).
+
+Stop the model with `strata launch --stop`, which frees the graphics card and memory. While people play, don't use Strata for anything else: other requests push out the prompt Strata keeps ready, and the next read takes about 5 seconds and fails its 3-second limit.
+
+A game server running somewhere else reaches Strata through a quick tunnel from WSL, `cloudflared tunnel --url http://localhost:8080` (WSL shares Windows' localhost with `networkingMode=mirrored` in `.wslconfig`). Put its `https://….trycloudflare.com` address in `AUCTION_MASTER_URL`. The address changes every time the tunnel starts. Anyone with the address and the key can use the model on your PC, so close the tunnel and stop Strata when nobody is playing: Strata hasn't had an outside security audit.
+
 ## Scripts
 
 | Command | What it does |
@@ -66,6 +85,7 @@ Open the `https://….trycloudflare.com` address it prints on the other device, 
 | `npm run lint` | ESLint |
 | `npm test` | Unit and integration tests (Vitest) against `auction_test`, migrated first |
 | `npm run test:e2e` | End-to-end tests (Playwright) against the dev server at http://localhost:3000. Start `npm run dev` first. Tests tagged `@slow` wait in real time (a 5-minute mute, a 2-minute grace) or run 6 players in a call; skip them with `npm run test:e2e -- --grep-invert @slow`. The auction tests wait out real 10-second countdowns, and the game tests play whole games (under a minute each). The call tests use Chromium's fake camera and microphone. On a PC with little memory, add `--workers=2` |
+| `npm run eval` | Runs the auction master's eval (`evals/auction-master/`): a warm-up read, then each case in `cases.json` against Strata, one at a time. Prints invented offers, wrong amounts, missed offers, failed reads, the time per read and the tokens, and exits non-zero below the bar (no invented offers, no wrong amounts, at most 5% of offers lost). Needs Strata running and the `.env` lines above. Not part of the quality gates: run it by hand when the prompt, the model or the settings change |
 | `npm run db:generate` | Writes a SQL migration to `drizzle/` from the tables in `src/db/schema.ts` |
 | `npm run db:migrate` | Applies migrations that haven't run yet |
 
@@ -77,6 +97,8 @@ vitest.config.mts                   Unit and integration tests; points them at t
 vitest.global-setup.ts              Migrates the test database and empties test Redis (database 1) before each run
 playwright.config.ts                End-to-end tests
 e2e/                                End-to-end tests (*.spec.ts)
+evals/auction-master/               The auction master's eval: cases.json (each message, its auction and the
+                                    expected reading), score.ts (judging and the bar), run.ts (npm run eval)
 src/
   app/
     api/auth/[...nextauth]/route.ts Auth.js endpoints
@@ -84,11 +106,12 @@ src/
     rooms/[code]/                   Room page: code, join and leave. room-live.tsx owns the socket and
                                     lays out the game, the chat and Players;
                                     players-panel.tsx (the player tiles, the Mic and Camera toggles)
-                                    and chat-panel.tsx show what it receives;
+                                    and chat-panel.tsx (players' messages and the auction master's
+                                    lines) show what it receives;
                                     manage-menu.tsx and confirm-dialog.tsx hold the room master tools;
                                     auction-panel.tsx is the game panel: Start game, the turn
-                                    line, the auction and the bid box, the break with Next card,
-                                    and the results; game-text.ts writes cards per family and the
+                                    line, the auction and the bid box, Cancel last offer, "Reading
+                                    the last messages…", the break with Next card, and the results; game-text.ts writes cards per family and the
                                     game over line; bid-reason.ts turns refused offers into text;
                                     call-mesh.ts holds the peer connections, use-call.ts ties them to
                                     the socket and React, levels.ts measures who's speaking
@@ -106,24 +129,33 @@ src/
                                     role, the join rate limit
   server/session.ts                 Asks Auth.js who owns a socket's cookie
   server/presence.ts                Socket events (room:enter, chat:send, the room master tools, game:start,
-                                    game:next, auction:bid, call:*), online and away, broadcasts, the grace and
-                                    game sweeps
+                                    game:next, auction:bid, auction:cancel, call:*), online and away, broadcasts,
+                                    the grace and game sweeps
+  server/auction-master.ts          The auction master's reader: the fixed prompt, one request to Strata, the
+                                    answer checked with Zod. Returns a reading or a failure; never throws
+  server/chat-offers.ts             The auction master in the game: the switch, the warm-up, which messages are
+                                    read, applying a reading in its turn, the lines, the readings rows, the logs
+  server/offer-queue.ts             Each room's arrival order for reads and bid box offers (in memory)
+  server/lines.ts                   The auction master's lines in English and Spanish (pure functions)
   server/call.ts                    Calls: each player's call tab, its camera and microphone, and where a signal
                                     may go (in memory)
   server/game.ts                    Games: start, turns (card and mark), the break and Next card, who can still
                                     play, the end and its results, abandoned games, the state pages see
   server/scoring.ts                 Points by rarity, family bonuses and the ranking (pure functions)
-  server/auction.ts                 A turn's auction: opening it, offers, closing with the sale (which may end
-                                    the game), the state pages see. Every function takes the time as an argument
+  server/auction.ts                 A turn's auction: opening it, offers, Cancel last offer, closing with the sale
+                                    (which may end the game, or wait for reads), the state pages see. Every
+                                    function takes the time as an argument
   server/moderation.ts              Room master tools: hand over, mute, unmute, ban, unban
   server/mute.ts                    5-minute mutes (Redis keys that expire)
-  server/chat.ts                    Chat: store a message (10 per 10 seconds) and load the last 50
+  server/chat.ts                    Chat: store a message (10 per 10 seconds), store an auction master line, and
+                                    load the last 50
   server/grace.ts                   2-minute grace deadlines (a Redis sorted set)
   server/room-code.ts               Generates room codes (crypto.randomInt)
   server/actions/rooms.ts           Server Actions the pages call: create, join, leave
 public/items/                       The items' card pictures (<item id>.webp), drawn from the sharp-tcg project
 drizzle/                            SQL migrations, generated from the schema. 0005_seed_items.sql inserts the 34 items;
-                                    0006_full_game.sql adds games, game_players and the items' points
+                                    0006_full_game.sql adds games, game_players and the items' points;
+                                    0008 and 0009 add readings and let a message have no user
 docs/intent.MD                      What we're building and why
 docs/roadmap.md                     Milestones and their order
 docs/specs/                         One folder per spec: spec, plan, checklist and any clarifications
@@ -150,6 +182,15 @@ docs/design-guidelines.md           The look (Candy pop): colors, type, componen
   - **Offers.** `auction:bid` checks that the bidder is active and reads their game money from PostgreSQL. Then one Lua script checks the auction, the end time, the highest bidder and the amount, and writes the offer and the new end time. So two offers at the same moment apply one after the other.
   - **Closing.** `server.ts` runs the game sweep every 250 ms, in place of a timer per auction or break. It claims each overdue auction with a Lua script that checks the end time and marks it closing, so a late offer can't slip in. Then one transaction inserts the sale, takes the price from the buyer's game money and runs the end rule. The sale's key is the auction's id, so a repeat records nothing. The buyer is the highest bidder, or the marked player at the starting price if nobody offered. Only after the commit does the auction leave Redis, so a restart in between closes it again, safely. When the last seat frees and the room closes, its auction and break leave Redis without a sale.
   - **The countdowns on the pages.** `auction:state` and `game:state` carry the end time and the server's time `serverNow`. Pages use the gap between the server's clock and their own, so a wrong clock still shows the right seconds.
+- The auction master (off unless `.env` turns it on; `server.ts` builds the reader once with `readerFromEnv()` and logs whether it's on):
+  - **Which messages.** A `chat:send` from an active player during a running auction is read. Messages during a break, from watchers or from players who are done, and `/bid` commands are not. The message is stored and shown first, and the read runs after the ack.
+  - **Arrival order.** `chat:send` and `auction:bid` each take a ticket in `offer-queue.ts` before their first `await`, with `Date.now()` as the arrival time. Reads run in parallel, but a verdict applies only once everything that arrived before it is decided, and a bid box offer waits its turn too. A read still running 3 seconds after its message arrived is aborted and counts as failed.
+  - **A read.** `auction-master.ts` sends one request to Strata's `/v1/chat/completions`. The system message (instructions, rules and worked examples) is the same every time, and `strata_prefix` asks Strata to keep it ready. The user message carries the auction, the players' money, the room's last 10 messages and the message to read, all as JSON strings, so a message can't pose as part of the prompt. `response_format` makes Strata answer only `{ reading, amount, language }`, and Zod checks it again. Thinking is off and the temperature is 0. When a game starts, one warm-up read builds the kept prompt and is thrown away.
+  - **Applying a reading.** An offer goes through `placeBid` with the message's author from the socket's session, never from the message, and the same checks as the bid box. It's on time by its arrival, and the 10-second countdown restarts from when it's accepted. The auction master answers in the chat for an accepted, refused or unclear offer, and says nothing for a message that isn't an offer. A failed read posts "I can't read offers right now" once per auction.
+  - **Holding the sale.** The sweep passes the oldest pending arrival to `closeAuction`, and its Lua claim step won't close while that arrival is before the countdown's end. The room gets `auction:state` with `reading: true` once, and pages show "Reading the last messages…".
+  - **Lines.** The auction master's lines are rows in `messages` with no user, broadcast as `chat:message` with `from: "auction_master"`. Mute and the rate limit don't apply. Turn and sale lines use the room's language, which is kept in memory from the last reading: English after a restart until the next read.
+  - **Cancel last offer.** Each accepted offer pushes the one it replaces onto the Redis list `auction-offers:<roomId>`. `auction:cancel` checks the room master from the database with the room's row locked, then one Lua step pops the list (or clears the offer), restarts the countdown and updates `auction-ends`. It's refused unless the current offer came from the chat and the countdown is still running. Closing or dropping the auction deletes the list.
+  - **Records.** Every read writes a `readings` row (the reading or the failure, the verdict, the tokens and the time) and one log line, without the message's text. When a game ends, the server logs its totals, summed from `readings`. A row that fails to save is logged, and the player still gets their line.
 - Calls (camera and microphone): every seated member with the room page open is in the call, in a WebRTC mesh where each page connects directly to every other page. Video and audio never pass through the server.
   - **The call tab.** A player may have the room open in several tabs, but one tab holds their call. Each page makes a random `callId` when it loads and sends it with `room:enter`, plus `fresh: true` on its first entry. `server/call.ts` gives the call to a fresh tab, to the tab that already holds it (a reconnect: same `callId`, new socket) or to any tab once the holder's socket is gone. A tab that loses the call gets `call:moved`, stops its camera and microphone, and offers **Use the call here** (`call:here`). Each member in `room:members` carries `call`: null, or `{ id, camera, mic }`, where `id` is the call tab's `callId`. Pages show a camera from `call.camera`, never from the media they receive. This state lives in memory, not Redis: after a restart every page enters again and reports its camera and microphone with `call:media`.
   - **Connecting.** Two pages connect when both members have a `call`. The setup messages (an offer, an answer and address candidates) go through `call:signal`. The server relays one only from a call tab to a call tab in the same room, checks its shape and size with Zod, and sets `from` itself, so nobody can pose as another tab. A signal that fails a check is dropped without a reply. Each browser learns its public address from the STUN server in `ICE_SERVERS` at the top of `call-mesh.ts`, and the media then flows directly between the browsers.
@@ -166,3 +207,5 @@ docs/design-guidelines.md           The look (Candy pop): colors, type, componen
 Use a host that keeps a Node process running (Railway, Fly.io, Render or a VPS). Vercel won't work, because it can't keep WebSocket connections open. Build with `npm run build`, run `npm run db:migrate`, then start with `npm start`.
 
 Set `DATABASE_URL`, `REDIS_URL`, `AUTH_SECRET` and `AUTH_URL` (your public `https://` address). Behind a proxy Auth.js needs `AUTH_URL`, and it also makes the socket check look for the secure session cookie. The camera and microphone need that `https://` address too. Calls use STUN only, so players on networks that block direct connections can't connect until a TURN server is added to `ICE_SERVERS`.
+
+For the auction master, set `AUCTION_MASTER=on`, `AUCTION_MASTER_URL` (your Strata tunnel's `https://` address) and `AUCTION_MASTER_KEY`. Strata runs on your PC, so the auction master works only while your PC, Strata and the tunnel are up. A quick tunnel's address changes on every start, so the server's `AUCTION_MASTER_URL` changes with it.

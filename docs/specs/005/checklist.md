@@ -49,17 +49,17 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 4: Documentation
 
-- [ ] **lead:** README: the auction master, its switch, Strata and its tunnel, `npm run eval`, the new files, the `readings` table, and how a chat message becomes an offer.
-- [ ] **lead:** Record in the spec and the plan anything the build changed.
-- [ ] **lead:** Set milestone 5 to `Done` in the roadmap once the spec is `Done`.
+- [x] **lead:** README: the auction master, its switch, Strata and its tunnel, `npm run eval`, the new files, the `readings` table, and how a chat message becomes an offer.
+- [x] **lead:** Record in the spec and the plan anything the build changed.
+- [x] **lead:** Set milestone 5 to `Done` in the roadmap once the spec is `Done`.
 
 ## Phase 5: Quality gates
 
-- [ ] **qa:** `npm run lint`
-- [ ] **qa:** `npx tsc --noEmit`
-- [ ] **qa:** `npm test`
-- [ ] **qa:** `npm run build`
-- [ ] **qa:** `npm run test:e2e -- --workers=2` (with the dev server running and answering, the auction master off)
+- [x] **qa:** `npm run lint`
+- [x] **qa:** `npx tsc --noEmit`
+- [x] **qa:** `npm test`
+- [x] **qa:** `npm run build`
+- [x] **qa:** `npm run test:e2e -- --workers=2` (with the dev server running and answering, the auction master off)
 
 ## Phase 6: Manual acceptance
 
@@ -80,4 +80,4 @@ Only the user checks these. Use three players (Hosty, Ana and Bruno), each in th
 - [x] AC-13: The eval meets the bar
 - [x] AC-14: Tokens and time in the log
 - [x] AC-15: Keyboard only, and 360px wide
-- [ ] **user:** Commit the work. The lead then sets the spec to `Done`.
+- [x] **user:** Commit the work. The lead then sets the spec to `Done`.
