@@ -1,14 +1,14 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import { Server } from "socket.io";
 import { io as connectClient, type Socket } from "socket.io-client";
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { db } from "@/db";
-import { gamePlayers, items, readings, sales, users } from "@/db/schema";
+import { gamePlayers, items, messages, readings, sales, users } from "@/db/schema";
 import type { AuctionState, ChatMessage, ClientToServerEvents, ServerToClientEvents } from "@/lib/events";
 import type { AuctionContext, ReadResult } from "./auction-master";
-import { closeAuction } from "./auction";
+import { closeAuction, placeBid } from "./auction";
 import { logGameTotals, readerFromEnv, type Reader } from "./chat-offers";
 import type { AppServer } from "./io";
 import { registerRoomHandlers, sweepAuction } from "./presence";
@@ -78,7 +78,10 @@ async function connect(url: string, userId: string, name: string) {
   return client;
 }
 
-/** Hosty (room master), Ana and Bruno in a game, turn 1 running, each with a tab in the room. */
+/**
+ * Hosty (room master), Ana and Bruno in a game, turn 1 running, each with a tab in the room. With the auction master
+ * on, every tab has had the turn's line, so a test's own listeners only see what comes after.
+ */
 async function gameRoom(server = main) {
   const { io, url } = await server;
   const [hosty, ana, bruno] = await named("Hosty", "Ana", "Bruno");
@@ -92,11 +95,26 @@ async function gameRoom(server = main) {
     await tabs[key].emitWithAck("room:enter", { code: created.code, callId: crypto.randomUUID(), fresh: true });
   }
   const started = new Promise<Running>((resolve) => tabs.hosty.on("auction:state", (s) => s.status === "running" && resolve(s)));
+  const turnLines = server === main ? Object.values(tabs).map(nextLine) : [];
   expect(await tabs.hosty.emitWithAck("game:start")).toEqual({ ok: true });
   const auction = await started;
+  const [turnLine] = await Promise.all(turnLines);
   tabs.hosty.removeAllListeners("auction:state");
   const [game] = await db.select({ gameId: gamePlayers.gameId }).from(gamePlayers).where(eq(gamePlayers.userId, hosty));
-  return { io, url, code: created.code, roomId: created.roomId, gameId: game.gameId, hosty, ana, bruno, tabs, auction, sp: auction.item.startingPrice };
+  return {
+    io,
+    url,
+    code: created.code,
+    roomId: created.roomId,
+    gameId: game.gameId,
+    hosty,
+    ana,
+    bruno,
+    tabs,
+    auction,
+    sp: auction.item.startingPrice,
+    turnLine: turnLine?.body,
+  };
 }
 
 /** Every auction master line the tab gets from now on. */
@@ -122,7 +140,7 @@ const readingOfMessage = (messageId: number) => db.select().from(readings).where
 
 describe("an offer read from the chat", () => {
   test("is the author's, goes through the bid box's checks, and the auction master answers in the chat", async () => {
-    const { gameId, ana, tabs, sp, auction } = await gameRoom();
+    const { gameId, ana, tabs, sp, auction, turnLine } = await gameRoom();
     const said = await say(tabs.ana, "make it " + sp);
 
     const read = await nextRead();
@@ -136,7 +154,7 @@ describe("an offer read from the chat", () => {
         { name: "Bruno", money: 800 },
       ],
       author: "Ana",
-      recent: [], // the room's messages before this one
+      recent: [{ name: "Auction master", body: turnLine }], // the room's messages before this one, lines included
     });
 
     const state = nextAuction(tabs.hosty);
@@ -262,13 +280,15 @@ describe("messages that aren't read", () => {
     expect(await db.select().from(readings).where(eq(readings.gameId, gameId))).toEqual([]);
   });
 
-  test("with the auction master switched off", async () => {
-    const { gameId, tabs } = await gameRoom(serve(null));
-    const lines = linesTo(tabs.hosty);
+  test("with the auction master switched off: no reads and no lines, and Cancel still works", async () => {
+    const { gameId, roomId, ana, tabs, sp } = await gameRoom(serve(null));
     await say(tabs.ana, "500");
+    // An offer from the chat left from when it was on (a restart in between): the room master can still cancel it.
+    await placeBid(ana, sp, Date.now(), Date.now(), "chat");
+    expect(await tabs.hosty.emitWithAck("auction:cancel")).toEqual({ ok: true });
     await settle();
-    expect(lines).toEqual([]);
     expect(await db.select().from(readings).where(eq(readings.gameId, gameId))).toEqual([]);
+    expect(await db.select().from(messages).where(and(eq(messages.roomId, roomId), isNull(messages.userId)))).toEqual([]);
   });
 
   test("the switch: on only with AUCTION_MASTER=on and both Strata settings, else one log line", () => {
@@ -408,5 +428,54 @@ describe("the warm-up and the logs", () => {
     } finally {
       log.mockRestore();
     }
+  });
+});
+
+describe("Cancel last offer", () => {
+  test("the room master undoes an offer read from the chat: the room hears the state and the line", async () => {
+    const { bruno, tabs, sp } = await gameRoom();
+    expect(await tabs.bruno.emitWithAck("auction:bid", { amount: sp })).toEqual({ ok: true });
+    await say(tabs.ana, "subo diez");
+    (await nextRead()).answer(answered(offerOf(sp + 10, "es")));
+    await settle();
+
+    // Only the room master, and only while the offer came from the chat.
+    expect(await tabs.ana.emitWithAck("auction:cancel")).toEqual({ ok: false, error: "not_master" });
+    const state = nextAuction(tabs.bruno);
+    const lineSeen = nextLine(tabs.bruno);
+    const before = Date.now();
+    expect(await tabs.hosty.emitWithAck("auction:cancel")).toEqual({ ok: true });
+    const after = await state;
+    expect(after).toMatchObject({ offer: sp, bidder: { userId: bruno }, offerFrom: "bid_box" });
+    expect(after.endsAt).toBeGreaterThanOrEqual(before + 10_000);
+    // In the room's language: the last message read was Spanish.
+    expect((await lineSeen).body).toBe(`El anfitrión canceló los $${sp + 10} de Ana. La oferta vuelve a ser de Bruno, $${sp}. ¡10 segundos!`);
+    expect(await tabs.hosty.emitWithAck("auction:cancel")).toEqual({ ok: false, error: "not_from_chat" });
+  });
+});
+
+describe("turn and sale lines", () => {
+  test("in English until the auction master has read a message, then in the room's language, and stored in order", async () => {
+    const { io, roomId, tabs, auction, turnLine } = await gameRoom();
+    expect(turnLine).toBe(`Turn 1: ${auction.item.name} is up at $${auction.item.startingPrice}. ${auction.marked.name} is marked.`);
+
+    await say(tabs.ana, "qué carta tan fea");
+    (await nextRead()).answer(answered(readingOf("not_offer", null, "es")));
+    await settle();
+
+    // No offer: the marked player buys at the starting price.
+    const sold = nextLine(tabs.ana);
+    await sweepAuction(io, roomId, auction.endsAt, reader);
+    expect((await sold).body).toBe(`¡Vendido! ${auction.item.name} para ${auction.marked.name} por $${auction.item.startingPrice}.`);
+
+    const next = nextAuction(tabs.ana);
+    const turn = nextLine(tabs.ana);
+    expect(await tabs.hosty.emitWithAck("game:next")).toEqual({ ok: true });
+    const second = await next;
+    expect((await turn).body).toBe(`Turno 2: sale ${second.item.name} a $${second.item.startingPrice}. Marca: ${second.marked.name}.`);
+
+    // A reload shows every line, in order, among the players' messages.
+    const stored = await db.select({ body: messages.body, userId: messages.userId }).from(messages).where(eq(messages.roomId, roomId)).orderBy(asc(messages.id));
+    expect(stored.map((m) => (m.userId ? "player" : m.body.split(" ")[0]))).toEqual(["Turn", "player", "¡Vendido!", "Turno"]);
   });
 });

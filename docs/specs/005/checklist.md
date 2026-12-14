@@ -39,13 +39,13 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 3: Turn and sale lines, and undo
 
-- [ ] **backend:** The turn and sale lines in the room's language.
-- [ ] **backend:** `auction:cancel`: the contract, the offer list, the cancel Lua step, the room master check, and the cancel line.
-- [ ] **backend:** Tests: cancel errors, walking back one offer at a time, no earlier offer, the countdown restart, a cancel racing an offer, the list gone after the sale, and the lines in each language.
-- [ ] **frontend:** **Cancel last offer** for the room master while the offer came from the chat, with an error line if refused.
-- [ ] **frontend:** Keyboard use, visible focus and 360px for the button and the game panel.
-- [ ] **qa:** Run the gates.
-- [ ] **user:** Check AC-09, AC-11 and AC-15 by hand.
+- [x] **backend:** The turn and sale lines in the room's language.
+- [x] **backend:** `auction:cancel`: the contract, the offer list, the cancel Lua step, the room master check, and the cancel line.
+- [x] **backend:** Tests: cancel errors, walking back one offer at a time, no earlier offer, the countdown restart, a cancel racing an offer, the list gone after the sale, and the lines in each language.
+- [x] **frontend:** **Cancel last offer** for the room master while the offer came from the chat, with an error line if refused.
+- [x] **frontend:** Keyboard use, visible focus and 360px for the button and the game panel.
+- [x] **qa:** Run the gates.
+- [x] **user:** Check AC-09, AC-11 and AC-15 by hand.
 
 ## Phase 4: Documentation
 
@@ -73,11 +73,11 @@ Only the user checks these. Use three players (Hosty, Ana and Bruno), each in th
 - [x] AC-06: Refused offers in the chat
 - [x] AC-07: An offer in the last second
 - [x] AC-08: Messages that aren't read
-- [ ] AC-09: Cancel last offer
+- [x] AC-09: Cancel last offer
 - [x] AC-10: Switched off, a wrong key, and Strata stopped
-- [ ] AC-11: Turn and sale lines, and a reload
+- [x] AC-11: Turn and sale lines, and a reload
 - [x] AC-12: Messages that try to give orders
 - [x] AC-13: The eval meets the bar
 - [x] AC-14: Tokens and time in the log
-- [ ] AC-15: Keyboard only, and 360px wide
+- [x] AC-15: Keyboard only, and 360px wide
 - [ ] **user:** Commit the work. The lead then sets the spec to `Done`.

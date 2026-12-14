@@ -138,6 +138,26 @@ export function RoomLive({
     [],
   );
 
+  // Unlike an offer, a cancel sent twice walks back two offers, so a timeout isn't retried: the text tells the room master
+  // to look at the offer first.
+  const cancelOffer = useCallback(
+    () =>
+      new Promise<string | null>((resolve) =>
+        socket.timeout(5000).emit("auction:cancel", (err, reply) => {
+          if (err) return resolve("Couldn't confirm it. Check the current offer before you press again.");
+          if (reply.ok) return resolve(null);
+          resolve(
+            reply.error === "not_master"
+              ? "Only the room master can cancel an offer."
+              : reply.error === "no_auction"
+                ? "There's no auction running."
+                : "That offer didn't come from the chat, so it can't be cancelled here.",
+          );
+        }),
+      ),
+    [],
+  );
+
   // A timeout is safe for both: a start sent twice gets "running", and a second Next card gets "no_break".
   const startGame = useCallback(() => {
     setPending("start");
@@ -330,6 +350,7 @@ export function RoomLive({
             onStartGame={startGame}
             onNext={nextCard}
             onBid={bid}
+            onCancel={cancelOffer}
           />
         </div>
       )}

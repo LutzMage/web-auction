@@ -32,3 +32,21 @@ test("a refused offer from the chat gets the matching line; a refusal the spec h
   expect(refusalLine({ ok: false, error: "no_seat" }, "Ana")).toBeNull();
   expect(refusalLine({ ok: false, error: "not_playing" }, "Ana")).toBeNull();
 });
+
+test("turn, sale and cancel lines, in English and Spanish", () => {
+  const turn = { kind: "turn", turn: 4, item: "Wolf Tracker", price: 100, marked: "Ana" } as const;
+  expect(line(turn, "en")).toBe("Turn 4: Wolf Tracker is up at $100. Ana is marked.");
+  expect(line(turn, "es")).toBe("Turno 4: sale Wolf Tracker a $100. Marca: Ana.");
+
+  const sold = { kind: "sold", item: "Wolf Tracker", buyer: "Ana", price: 150 } as const;
+  expect(line(sold, "en")).toBe("Sold! Wolf Tracker to Ana for $150.");
+  expect(line(sold, "es")).toBe("¡Vendido! Wolf Tracker para Ana por $150.");
+
+  const cancelled = { kind: "cancelled", name: "Ana", amount: 150, restored: { name: "Bruno", amount: 140 } } as const;
+  expect(line(cancelled, "en")).toBe("The room master cancelled Ana's $150. Bruno's $140 is the offer again. 10 seconds!");
+  expect(line(cancelled, "es")).toBe("El anfitrión canceló los $150 de Ana. La oferta vuelve a ser de Bruno, $140. ¡10 segundos!");
+  // Nothing left: the second sentence says so.
+  const none = { ...cancelled, restored: null };
+  expect(line(none, "en")).toBe("The room master cancelled Ana's $150. No offers now. 10 seconds!");
+  expect(line(none, "es")).toBe("El anfitrión canceló los $150 de Ana. No hay ofertas. ¡10 segundos!");
+});

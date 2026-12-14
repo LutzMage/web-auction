@@ -62,6 +62,18 @@ const roomLanguage = new Map<string, Language>(); // English until the room's fi
 const cantReadPosted = new Map<string, string>(); // room id → the auction that got the "can't read" line
 
 /**
+ * Posts an auction master line to the whole room: in `language`, else the room's (turn, sale and cancel lines).
+ * Never throws: a lost line mustn't stop a turn, a sale or a reply.
+ */
+export async function sayToRoom(io: AppServer, roomId: string, event: LineEvent, language = roomLanguage.get(roomId) ?? "en"): Promise<void> {
+  try {
+    io.to(roomChannel(roomId)).emit("chat:message", await storeLine(roomId, line(event, language)));
+  } catch (err) {
+    console.error("auction master: posting a line failed", err);
+  }
+}
+
+/**
  * Reads a chat message for an offer if it's readable, then applies the reading in its turn. `ticket` is the
  * message's place in the room's arrival order, taken when it arrived; this uses or drops it. Never throws.
  */
@@ -103,8 +115,7 @@ async function apply(
   arrivedAt: number,
   result: ReadResult,
 ): Promise<void> {
-  const say = async (e: LineEvent, language: Language) =>
-    io.to(roomChannel(roomId)).emit("chat:message", await storeLine(roomId, line(e, language)));
+  const say = (e: LineEvent, language: Language) => sayToRoom(io, roomId, e, language);
   const row = {
     messageId: message.id,
     gameId: auction.gameId,

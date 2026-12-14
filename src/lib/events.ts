@@ -162,6 +162,13 @@ export type AuctionBidReply =
   // price before the first offer, else the current offer + $1.
   | { ok: false; error: "too_low"; offer: number | null; minimum: number }
   | { ok: false; error: "too_much"; money: number };
+/**
+ * Checked in this order. not_master: the caller isn't this room's master (or has no seat). no_auction: no auction
+ * runs in their room (a break, no game), or its countdown has ended and the sale is due. not_from_chat: the current
+ * offer came from the bid box, or there's none.
+ */
+export type AuctionCancelError = "not_master" | "no_auction" | "not_from_chat";
+export type AuctionCancelReply = { ok: true } | { ok: false; error: AuctionCancelError };
 
 /**
  * not_call_tab: this tab doesn't hold its player's call (another tab of theirs does, or it has no seat).
@@ -207,6 +214,11 @@ export interface ClientToServerEvents {
   // With the auction master on, it waits its turn behind chat messages that arrived first and are still being read
   // (each for at most 3 seconds), so the reply can take that long. It's on time if it arrived before the end.
   "auction:bid": (payload: { amount: number }, ack: (reply: AuctionBidReply) => void) => void;
+  // No payload. The room master undoes the current offer while it came from the chat: the offer it replaced is
+  // current again (or none), and the countdown restarts at 10 seconds. On success the whole room gets auction:state
+  // (offerFrom follows the restored offer) and, with the auction master on, its line in chat:message. A refusal
+  // reaches only the caller and changes nothing.
+  "auction:cancel": (ack: (reply: AuctionCancelReply) => void) => void;
   // The call tab's camera and microphone, after each change and again after a reconnect. On success the room gets
   // room:members with the new `call`. A refusal reaches only the caller and changes nothing.
   "call:media": (payload: { camera: boolean; mic: boolean }, ack: (reply: CallMediaReply) => void) => void;

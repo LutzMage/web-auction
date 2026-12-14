@@ -10,7 +10,11 @@ export type LineEvent =
   | { kind: "highest"; name: string }
   | { kind: "too_late"; name: string }
   | { kind: "unclear"; name: string }
-  | { kind: "cant_read" };
+  | { kind: "cant_read" }
+  | { kind: "turn"; turn: number; item: string; price: number; marked: string }
+  | { kind: "sold"; item: string; buyer: string; price: number }
+  /** restored: the offer that's current again, or null when none is left. */
+  | { kind: "cancelled"; name: string; amount: number; restored: { name: string; amount: number } | null };
 
 export function line(e: LineEvent, language: Language): string {
   const es = language === "es";
@@ -31,6 +35,18 @@ export function line(e: LineEvent, language: Language): string {
         : `${e.name}, I didn't get that. Say the amount again, or use the bid box.`;
     case "cant_read":
       return es ? "Ahora no puedo leer ofertas. Usen la caja de ofertas." : "I can't read offers right now. Use the bid box.";
+    case "turn":
+      return es
+        ? `Turno ${e.turn}: sale ${e.item} a $${e.price}. Marca: ${e.marked}.`
+        : `Turn ${e.turn}: ${e.item} is up at $${e.price}. ${e.marked} is marked.`;
+    case "sold":
+      return es ? `¡Vendido! ${e.item} para ${e.buyer} por $${e.price}.` : `Sold! ${e.item} to ${e.buyer} for $${e.price}.`;
+    case "cancelled": {
+      const r = e.restored;
+      return es
+        ? `El anfitrión canceló los $${e.amount} de ${e.name}. ${r ? `La oferta vuelve a ser de ${r.name}, $${r.amount}.` : "No hay ofertas."} ¡10 segundos!`
+        : `The room master cancelled ${e.name}'s $${e.amount}. ${r ? `${r.name}'s $${r.amount} is the offer again.` : "No offers now."} 10 seconds!`;
+    }
   }
 }
 

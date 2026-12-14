@@ -1,9 +1,9 @@
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { gamePlayers, games, items, roomMembers, rooms, sales, users } from "@/db/schema";
-import type { AuctionBidReply, AuctionState } from "@/lib/events";
+import type { AuctionBidReply, AuctionCancelReply, AuctionState } from "@/lib/events";
 import { redis } from "@/lib/redis";
-import { activePlayers, endGame } from "./game";
+import { activePlayers, endGame, lockAsMaster } from "./game";
 import { pendingSince } from "./offer-queue";
 
 export const AUCTION_MS = 10_000;
@@ -11,6 +11,9 @@ export const BREAK_MS = 30_000;
 // A room's running auction (one turn of its game), as a hash of AuctionFields. In Redis like the grace
 // deadlines: it outlives a dev server restart, and the sweep picks it up again.
 export const auctionKey = (roomId: string) => `auction:${roomId}`;
+// The offers the current one replaced, oldest first, so Cancel last offer can walk back (spec 005). Each entry is
+// a JSON array: [offer, bidderId, bidderName, offerFrom]. It lives and dies with the auction hash.
+export const offersKey = (roomId: string) => `auction-offers:${roomId}`;
 // Room ids scored by when their countdown ends (ms since the epoch), so the sweep finds the overdue ones.
 export const AUCTION_ENDS_KEY = "auction-ends";
 // Room ids scored by when their break ends and the next turn starts. The game itself lives in PostgreSQL.
@@ -51,25 +54,26 @@ if ARGV[3] ~= '' and tonumber(ARGV[3]) < tonumber(endsAt) then return 'held' end
 redis.call('HSET', KEYS[1], 'closing', '1')
 return redis.call('HGETALL', KEYS[1])`;
 
-// KEYS: the auction hash, auction-ends, turn-starts. ARGV: room id, auction id, when the break ends ('' for none).
+// KEYS: the auction hash, auction-ends, turn-starts, the offers list. ARGV: room id, auction id, when the break
+// ends ('' for none).
 // Drops the auction and starts the break in one step, so a crash leaves one or the other, never neither. Only
 // if the hash is still this auction: a slow close must never drop a turn the room started since.
 const DONE = `
 local id = redis.call('HGET', KEYS[1], 'id')
 if id and id ~= ARGV[2] then return 0 end
-redis.call('DEL', KEYS[1])
+redis.call('DEL', KEYS[1], KEYS[4])
 redis.call('ZREM', KEYS[2], ARGV[1])
 if ARGV[3] ~= '' then redis.call('ZADD', KEYS[3], ARGV[3], ARGV[1]) end
 return 1`;
 
-// KEYS: the auction hash, auction-ends. ARGV: room id, now, AUCTION_MS, amount, money, bidder id, bidder name,
+// KEYS: the auction hash, auction-ends, the offers list. ARGV: room id, now, AUCTION_MS, amount, money, bidder id, bidder name,
 // the auction id the caller read before the money, when the offer arrived, where it came from (chat or bid_box).
 // Two clocks (spec 005): on time by its arrival, and the countdown restarts from now, when it's accepted. A bid
 // box offer passes the same time for both.
 // Checks and applies one offer, in the spec's order. Redis runs one script at a time, so two offers at the same
 // moment apply in turn: the second sees the first and must beat it. Returns {'ok'} or {error, ...extras}.
 const BID = `
-local a = redis.call('HMGET', KEYS[1], 'id', 'endsAt', 'closing', 'bidderId', 'offer', 'startingPrice')
+local a = redis.call('HMGET', KEYS[1], 'id', 'endsAt', 'closing', 'bidderId', 'offer', 'startingPrice', 'bidderName', 'offerFrom')
 if not a[1] then return {'no_auction'} end
 local now = tonumber(ARGV[2])
 -- Another id: the auction this offer was for has closed and the next one started. Closing: the sweep claimed it.
@@ -79,9 +83,33 @@ local minimum = a[5] and tonumber(a[5]) + 1 or tonumber(a[6])
 if tonumber(ARGV[4]) < minimum then return {'too_low', tostring(minimum), a[5] or ''} end
 if tonumber(ARGV[4]) > tonumber(ARGV[5]) then return {'too_much'} end
 local endsAt = now + tonumber(ARGV[3])
+-- The offer this one replaces, for Cancel last offer. An offer from before spec 005 came from the bid box.
+if a[5] then redis.call('RPUSH', KEYS[3], cjson.encode({a[5], a[4], a[7], a[8] or 'bid_box'})) end
 redis.call('HSET', KEYS[1], 'offer', ARGV[4], 'bidderId', ARGV[6], 'bidderName', ARGV[7], 'offerFrom', ARGV[10], 'endsAt', endsAt)
 redis.call('ZADD', KEYS[2], endsAt, ARGV[1])
 return {'ok'}`;
+
+// KEYS: the auction hash, auction-ends, the offers list. ARGV: room id, now, AUCTION_MS.
+// Cancel last offer (spec 005): the offer the current one replaced is current again, or none, and the countdown
+// restarts. One script, like BID: Redis runs one at a time, so a cancel and an offer at the same moment apply in
+// turn and the list always matches the hash. Refused once the countdown has ended: the sale is due.
+// Returns {error} or {'ok', cancelled offer, its bidder's name, the restored entry or ''}.
+const CANCEL = `
+local a = redis.call('HMGET', KEYS[1], 'id', 'endsAt', 'closing', 'offer', 'bidderName', 'offerFrom')
+local now = tonumber(ARGV[2])
+if not a[1] or a[3] or now >= tonumber(a[2]) then return {'no_auction'} end
+if not a[4] or a[6] ~= 'chat' then return {'not_from_chat'} end
+local endsAt = now + tonumber(ARGV[3])
+local prev = redis.call('RPOP', KEYS[3])
+if prev then
+  local p = cjson.decode(prev)
+  redis.call('HSET', KEYS[1], 'offer', p[1], 'bidderId', p[2], 'bidderName', p[3], 'offerFrom', p[4], 'endsAt', endsAt)
+else
+  redis.call('HDEL', KEYS[1], 'offer', 'bidderId', 'bidderName', 'offerFrom')
+  redis.call('HSET', KEYS[1], 'endsAt', endsAt)
+end
+redis.call('ZADD', KEYS[2], endsAt, ARGV[1])
+return {'ok', a[4], a[5], prev or ''}`;
 
 type BidResult = { ok: true; roomId: string } | Extract<AuctionBidReply, { ok: false }>;
 
@@ -143,9 +171,10 @@ export async function placeBid(
 
   const [result, ...extras] = (await redis.eval(
     BID,
-    2,
+    3,
     auctionKey(seat.roomId),
     AUCTION_ENDS_KEY,
+    offersKey(seat.roomId),
     seat.roomId,
     now,
     AUCTION_MS,
@@ -216,13 +245,44 @@ export async function closeAuction(roomId: string, now = Date.now(), pending: nu
   // Only after the commit: a crash before this leaves the auction in Redis, and the next sweep closes it again.
   // A break only when the game goes on.
   const breakEnd = outcome === "sold" ? now + BREAK_MS : "";
-  await redis.eval(DONE, 3, auctionKey(roomId), AUCTION_ENDS_KEY, TURN_STARTS_KEY, roomId, a.id, breakEnd);
+  await redis.eval(DONE, 4, auctionKey(roomId), AUCTION_ENDS_KEY, TURN_STARTS_KEY, offersKey(roomId), roomId, a.id, breakEnd);
   return outcome !== "closed";
+}
+
+type Offer = { name: string; amount: number };
+export type CancelResult =
+  | { ok: true; roomId: string; cancelled: Offer; restored: Offer | null }
+  | Extract<AuctionCancelReply, { ok: false }>;
+
+/**
+ * Cancel last offer, by the room master, while the current offer came from the chat (spec 005): the offer it
+ * replaced is current again, or none, and the countdown restarts at AUCTION_MS from `now`.
+ */
+export function cancelOffer(callerId: string, now = Date.now()): Promise<CancelResult> {
+  return db.transaction(async (tx) => {
+    // From the database, holding the room's lock through the cancel, like the room master tools: a hand-over
+    // waits for it, and a master who just handed over is refused.
+    const roomId = await lockAsMaster(tx, callerId);
+    if (!roomId) return { ok: false, error: "not_master" } as const;
+    const [result, offer, name, prev] = (await redis.eval(
+      CANCEL,
+      3,
+      auctionKey(roomId),
+      AUCTION_ENDS_KEY,
+      offersKey(roomId),
+      roomId,
+      now,
+      AUCTION_MS,
+    )) as string[];
+    if (result !== "ok") return { ok: false, error: result as "no_auction" | "not_from_chat" } as const;
+    const p = prev ? (JSON.parse(prev) as string[]) : null;
+    return { ok: true, roomId, cancelled: { name, amount: Number(offer) }, restored: p && { name: p[2], amount: Number(p[0]) } } as const;
+  });
 }
 
 /** Ends the room's auction and break without a sale, for a room that closed: nobody is left to sell to. */
 export async function dropAuction(roomId: string): Promise<void> {
-  await redis.multi().del(auctionKey(roomId)).zrem(AUCTION_ENDS_KEY, roomId).zrem(TURN_STARTS_KEY, roomId).exec();
+  await redis.multi().del(auctionKey(roomId), offersKey(roomId)).zrem(AUCTION_ENDS_KEY, roomId).zrem(TURN_STARTS_KEY, roomId).exec();
 }
 
 /** Rooms whose countdown ended by `now`. */
