@@ -1,7 +1,7 @@
 // The eval's pure parts: reading cases.json, judging a read, and whether the run meets the spec's bar. Tested apart
 // from the model.
 import { z } from "zod";
-import type { AuctionContext, ReadResult, Reading, Tokens } from "../../src/server/auction-master";
+import type { AuctionContext, ReadResult, Reading } from "../../src/server/auction-master";
 
 export type Expected = Pick<Reading, "reading" | "amount" | "language">;
 export type Verdict = "right" | "invented" | "wrong_amount" | "missed" | "failed" | "other_reading";
@@ -38,9 +38,10 @@ export function summarize(rows: Row[]) {
   const [invented, wrongAmount, missed] = [count("invented"), count("wrong_amount"), count("missed")];
   const lost = offersExpected ? (missed + failedOffers) / offersExpected : 0;
   const ms = rows.map((r) => r.result.ms);
-  const tokens = rows.reduce<Tokens>(
+  // Unreported reused tokens count as none.
+  const tokens = rows.reduce<{ input: number; reused: number; output: number }>(
     (sum, { result: r }) =>
-      r.tokens ? { input: sum.input + r.tokens.input, reused: sum.reused + r.tokens.reused, output: sum.output + r.tokens.output } : sum,
+      r.tokens ? { input: sum.input + r.tokens.input, reused: sum.reused + (r.tokens.reused ?? 0), output: sum.output + r.tokens.output } : sum,
     { input: 0, reused: 0, output: 0 },
   );
   return {

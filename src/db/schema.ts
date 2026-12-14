@@ -96,9 +96,7 @@ export const messages = pgTable(
     roomId: uuid()
       .notNull()
       .references(() => rooms.id),
-    userId: uuid()
-      .notNull()
-      .references(() => users.id),
+    userId: uuid().references(() => users.id), // null: an auction master line
     body: text().notNull(),
     createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   },
@@ -200,5 +198,47 @@ export const sales = pgTable(
     // sale per item (34 today), so filtering and sorting them needs no further index.
     unique("sales_game_item_key").on(t.gameId, t.itemId),
     check("sales_price_positive", sql`price > 0`),
+  ],
+);
+
+// One row per auction master read of a player's message. Grows with every message during auctions.
+export const readings = pgTable(
+  "readings",
+  {
+    id: bigint({ mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    messageId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => messages.id),
+    gameId: uuid()
+      .notNull()
+      .references(() => games.id),
+    result: text().notNull(), // offer, not_offer, unclear or failed
+    failure: text(), // why a failed read failed (timeout, unreachable, ...); null otherwise
+    // As the model read it, before the server's checks: "a trillion" must still be stored, so bigint, not integer.
+    amount: bigint({ mode: "number" }),
+    language: text(), // en or es; null when the read failed
+    verdict: text(), // accepted or the refusal reason; null when there was no offer
+    inputTokens: integer(), // null when a failed read has no usage
+    cacheReadTokens: integer(), // the reused prompt tokens; null when Strata doesn't report them
+    outputTokens: integer(),
+    latencyMs: integer().notNull(),
+    createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    // A message is read once: a second row would double the game's totals. Also finds a message's reading.
+    unique("readings_message_key").on(t.messageId),
+    // A game's totals when it ends: WHERE game_id = $1, summing tokens and time.
+    index("readings_game_id_idx").on(t.gameId),
+    check("readings_result", sql`result IN ('offer', 'not_offer', 'unclear', 'failed')`),
+    // A failed read has a reason and no language; a reading has a language and no reason.
+    check("readings_failure", sql`(result = 'failed') = (failure IS NOT NULL)`),
+    check("readings_language", sql`(result = 'failed') = (language IS NULL) AND (language IS NULL OR language IN ('en', 'es'))`),
+    check("readings_offer_amount", sql`result <> 'offer' OR (amount IS NOT NULL AND amount > 0)`),
+    // A verdict only exists for an offer, though an offer's row may be written before its verdict.
+    check("readings_verdict", sql`verdict IS NULL OR result = 'offer'`),
+    check(
+      "readings_counts",
+      sql`latency_ms >= 0 AND (input_tokens IS NULL OR input_tokens >= 0) AND (cache_read_tokens IS NULL OR cache_read_tokens >= 0) AND (output_tokens IS NULL OR output_tokens >= 0)`,
+    ),
   ],
 );

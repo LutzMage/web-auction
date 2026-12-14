@@ -40,7 +40,8 @@ const READING_JSON_SCHEMA = {
   additionalProperties: false,
 };
 
-export type Tokens = { input: number; reused: number; output: number };
+/** `reused`: the prompt tokens Strata reused from its kept prefix; null when the answer doesn't say. */
+export type Tokens = { input: number; reused: number | null; output: number };
 export type ReadFailure =
   | "timeout" // the signal fired: its time ran out, or the caller gave up
   | "unreachable" // nothing answered: Strata or the tunnel is down, or the PC is off
@@ -188,7 +189,7 @@ async function complete(config: MasterConfig, user: string, signal: AbortSignal)
   const { choices, usage } = completion.data;
   const tokens = {
     input: usage?.prompt_tokens ?? 0,
-    reused: usage?.prompt_tokens_details?.cached_tokens ?? 0,
+    reused: usage?.prompt_tokens_details?.cached_tokens ?? null,
     output: usage?.completion_tokens ?? 0,
   };
   const reading = Reading.safeParse(parseJson(choices[0].message.content));

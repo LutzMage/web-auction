@@ -15,6 +15,7 @@ import {
   TURN_STARTS_KEY,
 } from "./auction";
 import { nextTurn, startGame } from "./game";
+import { arrive, pendingSince } from "./offer-queue";
 import { banMember, muteMember } from "./moderation";
 import { createRoom, joinRoom, leaveRoom, seatedMembers } from "./rooms";
 
@@ -100,6 +101,8 @@ describe("a turn", () => {
       marked: { userId: expect.any(String), name: expect.stringMatching(/^player [12]$/) },
       offer: null,
       bidder: null,
+      offerFrom: null,
+      reading: false,
       endsAt: now + AUCTION_MS,
       serverNow: now,
     });
@@ -430,5 +433,52 @@ describe("placeBid", () => {
     expect(await placeBid(bidder, sp, now + AUCTION_MS + 2)).toEqual({ ok: false, error: "ended" });
     expect(await running(roomId)).toMatchObject({ offer: null, bidder: null });
     vi.restoreAllMocks();
+  });
+});
+
+describe("offers read from the chat (spec 005)", () => {
+  async function chatGame() {
+    const game = await newGame(3);
+    const auction = await running(game.roomId, game.now);
+    const [bidder, other] = game.players.filter((p) => p !== auction.marked.userId);
+    return { ...game, sp: auction.item.startingPrice, endsAt: auction.endsAt, bidder, other };
+  }
+
+  test("an offer is on time by its arrival, and the countdown restarts from when it's accepted", async () => {
+    const { roomId, sp, endsAt, bidder, other } = await chatGame();
+    expect(await running(roomId)).toMatchObject({ offer: null, offerFrom: null, reading: false });
+    // Read while the countdown ran out: it arrived a millisecond before the end.
+    expect(await placeBid(bidder, sp, endsAt + 2_000, endsAt - 1, "chat")).toEqual({ ok: true, roomId });
+    expect(await running(roomId, endsAt + 2_000)).toMatchObject({ offer: sp, offerFrom: "chat", endsAt: endsAt + 2_000 + AUCTION_MS });
+    // Arrived at the (new) end: too late, however early it's applied.
+    const newEnd = endsAt + 2_000 + AUCTION_MS;
+    expect(await placeBid(other, sp + 1, newEnd - 5_000, newEnd, "chat")).toEqual({ ok: false, error: "ended" });
+  });
+
+  test("a bid box offer is marked bid_box, by default", async () => {
+    const { roomId, now, sp, bidder, other } = await chatGame();
+    await placeBid(bidder, sp, now + 1, now + 1, "chat");
+    expect(await placeBid(other, sp + 1, now + 2)).toEqual({ ok: true, roomId });
+    expect(await running(roomId, now + 2)).toMatchObject({ offer: sp + 1, offerFrom: "bid_box" });
+  });
+
+  test("the sale waits while an arrival before the end is pending, and reports reading meanwhile", async () => {
+    const { roomId, gameId, endsAt } = await chatGame();
+    const ticket = arrive(roomId, endsAt - 1);
+    expect(await running(roomId, endsAt - 1)).toMatchObject({ reading: false }); // the countdown hasn't ended
+    expect(await running(roomId, endsAt)).toMatchObject({ reading: true });
+    expect(await closeAuction(roomId, endsAt, pendingSince(roomId))).toBe("held");
+    expect(await salesIn(gameId)).toEqual([]);
+
+    ticket.drop();
+    expect(await running(roomId, endsAt)).toMatchObject({ reading: false });
+    expect(await closeAuction(roomId, endsAt, pendingSince(roomId))).toBe(true);
+    expect(await salesIn(gameId)).toHaveLength(1);
+  });
+
+  test("an arrival at or after the end holds nothing: it's too late anyway", async () => {
+    const { roomId, gameId, endsAt } = await chatGame();
+    expect(await closeAuction(roomId, endsAt, endsAt)).toBe(true);
+    expect(await salesIn(gameId)).toHaveLength(1);
   });
 });

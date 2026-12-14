@@ -3,6 +3,7 @@ import next from "next";
 import { Server } from "socket.io";
 import { setIo, type AppServer } from "./src/server/io";
 import { seedBreaks } from "./src/server/game";
+import { readerFromEnv } from "./src/server/chat-offers";
 import { registerRoomHandlers, seedGrace, startGameSweep, startGraceSweep } from "./src/server/presence";
 import { sessionUser } from "./src/server/session";
 
@@ -29,7 +30,7 @@ app.prepare().then(async () => {
     }
   });
 
-  registerRoomHandlers(io);
+  registerRoomHandlers(io, readerFromEnv());
   // Before listening: every seat gets a deadline (unless it has one), then the sweep frees the expired ones.
   await seedGrace();
   startGraceSweep(io);

@@ -4,6 +4,7 @@ import { gamePlayers, games, items, roomMembers, rooms, sales, users } from "@/d
 import type { AuctionBidReply, AuctionState } from "@/lib/events";
 import { redis } from "@/lib/redis";
 import { activePlayers, endGame } from "./game";
+import { pendingSince } from "./offer-queue";
 
 export const AUCTION_MS = 10_000;
 export const BREAK_MS = 30_000;
@@ -15,7 +16,7 @@ export const AUCTION_ENDS_KEY = "auction-ends";
 // Room ids scored by when their break ends and the next turn starts. The game itself lives in PostgreSQL.
 export const TURN_STARTS_KEY = "turn-starts";
 
-/** What a turn writes when it opens. offer, bidderId and bidderName stay absent until the first offer. */
+/** What a turn writes when it opens. offer, bidderId, bidderName and offerFrom stay absent until the first offer. */
 export type AuctionFields = {
   id: string;
   gameId: string;
@@ -37,14 +38,16 @@ redis.call('HSET', KEYS[1], unpack(ARGV, 3))
 redis.call('ZADD', KEYS[2], ARGV[2], ARGV[1])
 return 1`;
 
-// KEYS: the auction hash, auction-ends. ARGV: now, room id.
+// KEYS: the auction hash, auction-ends. ARGV: now, room id, the oldest pending arrival ('' for none).
 // Marks an overdue auction closing and returns its fields. The end time is checked in the same script that
 // marks it, so an offer (which refuses a closing auction) can't land between the check and the close.
-// Claiming again is harmless: a repeat close finds the sale already recorded.
+// 'held' while a chat message or bid box offer that arrived before the end is still pending (spec 005): it may
+// be an offer on time. Claiming again is harmless: a repeat close finds the sale already recorded.
 const CLAIM = `
 local endsAt = redis.call('HGET', KEYS[1], 'endsAt')
 if not endsAt then redis.call('ZREM', KEYS[2], ARGV[2]) return nil end
 if tonumber(endsAt) > tonumber(ARGV[1]) then return nil end
+if ARGV[3] ~= '' and tonumber(ARGV[3]) < tonumber(endsAt) then return 'held' end
 redis.call('HSET', KEYS[1], 'closing', '1')
 return redis.call('HGETALL', KEYS[1])`;
 
@@ -60,7 +63,9 @@ if ARGV[3] ~= '' then redis.call('ZADD', KEYS[3], ARGV[3], ARGV[1]) end
 return 1`;
 
 // KEYS: the auction hash, auction-ends. ARGV: room id, now, AUCTION_MS, amount, money, bidder id, bidder name,
-// the auction id the caller read before the money.
+// the auction id the caller read before the money, when the offer arrived, where it came from (chat or bid_box).
+// Two clocks (spec 005): on time by its arrival, and the countdown restarts from now, when it's accepted. A bid
+// box offer passes the same time for both.
 // Checks and applies one offer, in the spec's order. Redis runs one script at a time, so two offers at the same
 // moment apply in turn: the second sees the first and must beat it. Returns {'ok'} or {error, ...extras}.
 const BID = `
@@ -68,19 +73,22 @@ local a = redis.call('HMGET', KEYS[1], 'id', 'endsAt', 'closing', 'bidderId', 'o
 if not a[1] then return {'no_auction'} end
 local now = tonumber(ARGV[2])
 -- Another id: the auction this offer was for has closed and the next one started. Closing: the sweep claimed it.
-if a[1] ~= ARGV[8] or a[3] or now >= tonumber(a[2]) then return {'ended'} end
+if a[1] ~= ARGV[8] or a[3] or tonumber(ARGV[9]) >= tonumber(a[2]) then return {'ended'} end
 if a[4] == ARGV[6] then return {'highest'} end
 local minimum = a[5] and tonumber(a[5]) + 1 or tonumber(a[6])
 if tonumber(ARGV[4]) < minimum then return {'too_low', tostring(minimum), a[5] or ''} end
 if tonumber(ARGV[4]) > tonumber(ARGV[5]) then return {'too_much'} end
 local endsAt = now + tonumber(ARGV[3])
-redis.call('HSET', KEYS[1], 'offer', ARGV[4], 'bidderId', ARGV[6], 'bidderName', ARGV[7], 'endsAt', endsAt)
+redis.call('HSET', KEYS[1], 'offer', ARGV[4], 'bidderId', ARGV[6], 'bidderName', ARGV[7], 'offerFrom', ARGV[10], 'endsAt', endsAt)
 redis.call('ZADD', KEYS[2], endsAt, ARGV[1])
 return {'ok'}`;
 
 type BidResult = { ok: true; roomId: string } | Extract<AuctionBidReply, { ok: false }>;
 
-function runningState(a: Record<string, string>, now: number): AuctionState {
+export type OfferFrom = "chat" | "bid_box";
+
+function runningState(a: Record<string, string>, now: number, pending: number | null): AuctionState {
+  const endsAt = Number(a.endsAt);
   return {
     status: "running",
     id: a.id,
@@ -88,7 +96,11 @@ function runningState(a: Record<string, string>, now: number): AuctionState {
     marked: { userId: a.markedId, name: a.markedName },
     offer: a.offer ? Number(a.offer) : null,
     bidder: a.bidderId ? { userId: a.bidderId, name: a.bidderName } : null,
-    endsAt: Number(a.endsAt),
+    // An auction from before spec 005 has offers without a source: they came from the bid box.
+    offerFrom: a.offer ? ((a.offerFrom as OfferFrom | undefined) ?? "bid_box") : null,
+    // The countdown has ended and the sale waits for an arrival from before the end (see CLAIM).
+    reading: now >= endsAt && pending !== null && pending < endsAt,
+    endsAt,
     serverNow: now,
   };
 }
@@ -100,10 +112,17 @@ export async function openAuction(roomId: string, auction: AuctionFields): Promi
 }
 
 /**
- * An offer of `amount` (a positive whole number, already checked) by the player, in their room's auction, timed
- * at `now`. Accepted, it becomes the current offer and the countdown restarts at AUCTION_MS.
+ * An offer of `amount` (a positive whole number, already checked) by the player, in their room's auction. On time
+ * if it arrived (`arrivedAt`) before the end; accepted at `now`, it becomes the current offer and the countdown
+ * restarts at AUCTION_MS from `now`. `from` says where it came from: the bid box, or a message read in the chat.
  */
-export async function placeBid(userId: string, amount: number, now = Date.now()): Promise<BidResult> {
+export async function placeBid(
+  userId: string,
+  amount: number,
+  now = Date.now(),
+  arrivedAt = now,
+  from: OfferFrom = "bid_box",
+): Promise<BidResult> {
   // The seat, and the room's running game.
   const [seat] = await db
     .select({ roomId: roomMembers.roomId, name: users.name, gameId: games.id })
@@ -135,6 +154,8 @@ export async function placeBid(userId: string, amount: number, now = Date.now())
     userId,
     seat.name,
     auctionId,
+    arrivedAt,
+    from,
   )) as string[];
   switch (result) {
     case "ok":
@@ -151,10 +172,15 @@ export async function placeBid(userId: string, amount: number, now = Date.now())
 /**
  * Closes the room's auction if its countdown ended by `now`: the highest offer buys the card. Then the break
  * begins, ending BREAK_MS from `now`, or the game ends if fewer than 2 players can still play. True when the sale
- * is recorded (by this call or an earlier one) and the auction has left Redis.
+ * is recorded (by this call or an earlier one) and the auction has left Redis. "held" (truthy: check it first)
+ * when `pending`, the room's oldest arrival still being read or waiting its turn, came before the end.
  */
-export async function closeAuction(roomId: string, now = Date.now()): Promise<boolean> {
-  const claimed = (await redis.eval(CLAIM, 2, auctionKey(roomId), AUCTION_ENDS_KEY, now, roomId)) as string[] | null;
+export async function closeAuction(roomId: string, now = Date.now(), pending: number | null = null): Promise<boolean | "held"> {
+  const claimed = (await redis.eval(CLAIM, 2, auctionKey(roomId), AUCTION_ENDS_KEY, now, roomId, pending ?? "")) as
+    | string[]
+    | "held"
+    | null;
+  if (claimed === "held") return "held";
   if (!claimed) return false;
   const a: Record<string, string> = {};
   for (let i = 0; i < claimed.length; i += 2) a[claimed[i]] = claimed[i + 1];
@@ -212,7 +238,7 @@ export function overdueBreaks(now = Date.now()): Promise<string[]> {
 /** The running auction, else the last sale of the room's latest game, else none. `serverNow` is `now`. */
 export async function auctionState(roomId: string, now = Date.now()): Promise<AuctionState> {
   const running = await redis.hgetall(auctionKey(roomId));
-  if (running.id) return runningState(running, now);
+  if (running.id) return runningState(running, now, pendingSince(roomId));
   const [last] = await db
     .select({
       id: sales.id,

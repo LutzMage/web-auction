@@ -39,8 +39,14 @@ export type Member = {
   status: PlayerStatus | null;
   call: MemberCall | null;
 };
-/** A stored chat message. `id` is the server's order: sort by it, never by arrival. `sentAt` is the server's time, ISO 8601. */
-export type ChatMessage = { id: number; userId: string; name: string; body: string; sentAt: string };
+/**
+ * A stored chat message. `id` is the server's order: sort by it, never by arrival. `sentAt` is the server's time, ISO 8601.
+ * `from`: "player" for a player's message (`userId` is the author), "auction_master" for an auction master line
+ * (spec 005): `userId` is null and `name` is "Auction master".
+ */
+export type ChatMessage =
+  | { id: number; from: "player"; userId: string; name: string; body: string; sentAt: string }
+  | { id: number; from: "auction_master"; userId: null; name: string; body: string; sentAt: string };
 /** A player banned from the room. Every page gets the list; only the room master's page shows it. */
 export type BannedPlayer = { userId: string; name: string };
 /** The room's people: members in seat order, bans oldest first. room:members and the snapshot carry the same. */
@@ -51,7 +57,10 @@ export type AuctionItem = { id: string; name: string; family: string; startingPr
 export type AuctionPlayer = { userId: string; name: string };
 /**
  * The room's auction, in auction:state and the snapshot.
- * - running: `offer` is the current offer, held by `bidder`; both null until the first offer. If the countdown
+ * - running: `offer` is the current offer, held by `bidder`; both null until the first offer. `offerFrom`: where the
+ *   current offer came from, "chat" (read by the auction master) or "bid_box" (the bid box or /bid); null with no
+ *   offer. `reading`: true while the countdown has ended but the sale waits for messages still being read (each
+ *   for at most 3 seconds from its arrival); show "Reading the last messages…" instead of 0. If the countdown
  *   ends with no offer, `marked` buys at item.startingPrice (the forced bid). `endsAt` and `serverNow` are ms since the epoch on the server's clock: keep offset = serverNow - Date.now()
  *   when it arrives, and show endsAt - (Date.now() + offset). endsAt can already be past while the sale closes.
  * - sold: no auction runs; the room's last sale. `id` is that auction's id.
@@ -65,6 +74,8 @@ export type AuctionState =
       marked: AuctionPlayer;
       offer: number | null;
       bidder: AuctionPlayer | null;
+      offerFrom: "chat" | "bid_box" | null;
+      reading: boolean;
       endsAt: number;
       serverNow: number;
     }
@@ -193,6 +204,8 @@ export interface ClientToServerEvents {
   "game:next": (ack: (reply: GameNextReply) => void) => void;
   // An offer in the bidder's room. On success the whole room, the bidder included, gets auction:state with the
   // new offer, bidder and endsAt (10 seconds from now). A refusal reaches only the bidder and changes nothing.
+  // With the auction master on, it waits its turn behind chat messages that arrived first and are still being read
+  // (each for at most 3 seconds), so the reply can take that long. It's on time if it arrived before the end.
   "auction:bid": (payload: { amount: number }, ack: (reply: AuctionBidReply) => void) => void;
   // The call tab's camera and microphone, after each change and again after a reconnect. On success the room gets
   // room:members with the new `call`. A refusal reaches only the caller and changes nothing.
@@ -205,8 +218,9 @@ export interface ClientToServerEvents {
 
 export interface ServerToClientEvents {
   "room:members": (payload: RoomPeople) => void;
+  // Players' messages, and the auction master's lines (from: "auction_master") to the whole room.
   "chat:message": (message: ChatMessage) => void;
-  // To the room on every turn start, accepted offer and sale.
+  // To the room on every turn start, accepted offer and sale, and when the sale starts waiting for reads (reading).
   "auction:state": (state: AuctionState) => void;
   // To the room on every game start, turn start, sale (the break begins) and end. Each also sends auction:state
   // and room:members, since money and cards may have changed.

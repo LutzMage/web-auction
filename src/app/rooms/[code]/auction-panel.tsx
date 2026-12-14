@@ -220,7 +220,9 @@ function RunningAuction({
           : null;
   // The smallest offer: one more than the current one, or the starting price while nobody has offered.
   const smallest = held.offer === null ? item.startingPrice : held.offer + 1;
-  const urgent = seconds <= 3;
+  // The countdown ended but the sale waits for messages still being read: the server holds it, so say so instead of 0.
+  const reading = auction.reading && seconds === 0;
+  const urgent = seconds <= 3 && !reading;
   return (
     <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
       {/* The art is decorative: the name next to it is the content. 360x504 files, shown at half size. */}
@@ -257,17 +259,21 @@ function RunningAuction({
         <div className="flex items-center gap-3">
           <div
             role="timer"
-            aria-label={`${seconds} ${seconds === 1 ? "second" : "seconds"} left`}
+            aria-label={reading ? "Reading the last messages" : `${seconds} ${seconds === 1 ? "second" : "seconds"} left`}
             className={`flex size-24 shrink-0 flex-col items-center justify-center rounded-full border-b-[6px] border-coral-ledge bg-coral text-ink ${urgent ? "ring-4 ring-ink motion-safe:animate-pulse" : ""}`}
           >
             <span aria-hidden="true" className="font-display text-4xl font-bold leading-none">
-              {seconds}
+              {reading ? "…" : seconds}
             </span>
             <span aria-hidden="true" className="text-xs font-bold">
-              {seconds === 1 ? "second" : "seconds"}
+              {reading ? "waiting" : seconds === 1 ? "second" : "seconds"}
             </span>
           </div>
           {urgent && <p className="font-display text-lg font-bold text-ink">Hurry, almost over!</p>}
+          {/* Always mounted, so screen readers announce it when it appears. */}
+          <p role="status" className="min-w-0 break-words font-display text-lg font-bold text-ink empty:hidden">
+            {reading ? "Reading the last messages…" : null}
+          </p>
         </div>
         {/* Always mounted, so a refusal is announced when it appears. */}
         {/* Each line replaces the bid box: why we can't bid. */}

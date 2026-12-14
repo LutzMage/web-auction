@@ -23,19 +23,19 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 - [x] **user:** Review the cases, and keep Strata running for the runs.
 - [x] **backend:** Run the eval until it meets the bar. Move to the next model only with the user's OK.
 - [x] **qa:** Run the gates.
-- [ ] **user:** Check AC-13 and the timing, and approve moving to phase 2.
+- [x] **user:** Check AC-13 and the timing, and approve moving to phase 2.
 
 ## Phase 2: Offers from the chat
 
-- [ ] **db:** One migration: `messages.user_id` nullable, and the `readings` table. Apply it.
-- [ ] **backend:** The contract: `from` and a nullable `userId` on chat messages, and `offerFrom` and `reading` on a running auction. `lastMessages` keeps the lines.
-- [ ] **backend:** The switch, the warm-up read at game start, the per-room arrival queue, the hold on the sale, and `placeBid` with the arrival time and the acceptance time.
-- [ ] **backend:** `chat:send` reads messages, `auction:bid` waits its turn, the verdict lines, the `readings` rows, and the log lines per read and per game.
-- [ ] **backend:** Tests with a fake reader: each outcome and line, messages not read, arrival order, a bid box offer waiting, the hold in the last second, a read past 3 seconds, one "can't read" line per auction, offers always the author's.
-- [ ] **frontend:** Auction master lines in the chat: their color, the gavel icon and "Auction master" as text, in the live region.
-- [ ] **frontend:** "Reading the last messages…" in the game panel while `reading` is true, and 360px with long lines.
-- [ ] **qa:** Run the gates.
-- [ ] **user:** Check AC-01 to AC-08, AC-10, AC-12 and AC-14 by hand, and approve moving to phase 3.
+- [x] **db:** One migration: `messages.user_id` nullable, and the `readings` table. Apply it.
+- [x] **backend:** The contract: `from` and a nullable `userId` on chat messages, and `offerFrom` and `reading` on a running auction. `lastMessages` keeps the lines.
+- [x] **backend:** The switch, the warm-up read at game start, the per-room arrival queue, the hold on the sale, and `placeBid` with the arrival time and the acceptance time.
+- [x] **backend:** `chat:send` reads messages, `auction:bid` waits its turn, the verdict lines, the `readings` rows, and the log lines per read and per game.
+- [x] **backend:** Tests with a fake reader: each outcome and line, messages not read, arrival order, a bid box offer waiting, the hold in the last second, a read past 3 seconds, one "can't read" line per auction, offers always the author's.
+- [x] **frontend:** Auction master lines in the chat: their color, the gavel icon and "Auction master" as text, in the live region.
+- [x] **frontend:** "Reading the last messages…" in the game panel while `reading` is true, and 360px with long lines.
+- [x] **qa:** Run the gates.
+- [x] **user:** Check AC-01 to AC-08, AC-10, AC-12 and AC-14 by hand, and approve moving to phase 3.
 
 ## Phase 3: Turn and sale lines, and undo
 
@@ -65,19 +65,19 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 Only the user checks these. Use three players (Hosty, Ana and Bruno), each in their own browser or private window, with the dev server started with `AUCTION_MASTER=on` and Strata running with its tunnel.
 
-- [ ] AC-01: "make it 200" is an offer
-- [ ] AC-02: Jokes and talk aren't offers
-- [ ] AC-03: Relative raises
-- [ ] AC-04: Spanish
-- [ ] AC-05: An unclear message
-- [ ] AC-06: Refused offers in the chat
-- [ ] AC-07: An offer in the last second
-- [ ] AC-08: Messages that aren't read
+- [x] AC-01: "make it 200" is an offer
+- [x] AC-02: Jokes and talk aren't offers
+- [x] AC-03: Relative raises
+- [x] AC-04: Spanish
+- [x] AC-05: An unclear message
+- [x] AC-06: Refused offers in the chat
+- [x] AC-07: An offer in the last second
+- [x] AC-08: Messages that aren't read
 - [ ] AC-09: Cancel last offer
-- [ ] AC-10: Switched off, a wrong key, and Strata stopped
+- [x] AC-10: Switched off, a wrong key, and Strata stopped
 - [ ] AC-11: Turn and sale lines, and a reload
-- [ ] AC-12: Messages that try to give orders
-- [ ] AC-13: The eval meets the bar
-- [ ] AC-14: Tokens and time in the log
+- [x] AC-12: Messages that try to give orders
+- [x] AC-13: The eval meets the bar
+- [x] AC-14: Tokens and time in the log
 - [ ] AC-15: Keyboard only, and 360px wide
 - [ ] **user:** Commit the work. The lead then sets the spec to `Done`.

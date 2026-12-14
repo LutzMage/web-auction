@@ -22,7 +22,7 @@ async function main(): Promise<number> {
 
   // Builds Strata's kept prefix, as the game does at a game's start. Not counted.
   const warm = await warmUp(config, AbortSignal.timeout(READ_LIMIT_MS));
-  console.log(`Warm-up: ${warm.ms} ms, ${warm.ok ? `${warm.tokens.reused} of ${warm.tokens.input} prompt tokens reused` : got(warm)} (not counted)\n`);
+  console.log(`Warm-up: ${warm.ms} ms, ${warm.ok ? `${warm.tokens.reused ?? "?"} of ${warm.tokens.input} prompt tokens reused` : got(warm)} (not counted)\n`);
 
   const rows = [];
   for (const [i, c] of cases.entries()) {

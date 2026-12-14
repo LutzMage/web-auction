@@ -106,6 +106,12 @@ test("the warm-up is one read with a made-up message and the same settings", asy
   expect(sent(fetch)).toMatchObject({ strata_prefix: { messages: 1 }, strata_checkpoint: false, max_tokens: 60 });
 });
 
+test("reused tokens are null when the answer doesn't report them", async () => {
+  const answer = completion('{"reading":"not_offer","amount":null,"language":"en"}');
+  stubFetch(() => json({ ...answer, usage: { ...answer.usage, prompt_tokens_details: undefined } }));
+  expect(await readMessage(config, "gg", context, signal())).toMatchObject({ ok: true, tokens: { input: 2594, reused: null, output: 27 } });
+});
+
 describe("a failed read, never a throw", () => {
   test.each([
     ["unreachable", () => Promise.reject(new TypeError("fetch failed"))],
