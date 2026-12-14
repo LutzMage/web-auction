@@ -8,20 +8,20 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 0: Prerequisites
 
-- [ ] **user:** Merge spec 004 into `main` and create `feature/auction-master-in-chat` from it.
-- [ ] **user:** Give the server Claude credentials: `ant auth login`, or `ANTHROPIC_API_KEY` in `.env`.
-- [ ] **lead:** Set the spec to `In progress`.
-- [ ] **backend:** Install `@anthropic-ai/sdk`.
-- [ ] **qa:** Run the gates on the new branch, with the new package.
+- [x] **user:** Merge spec 004 into `main` and create `feature/auction-master-in-chat` from it.
+- [x] **user:** Install Strata on Windows and add its `control\bin` folder to PATH, check Inkling-2-Mini SQ-10 at 8K with `--plan`, start it with `--access local` and a key, open the tunnel with `cloudflared` in WSL, and put the tunnel's address and the key in `.env` (`AUCTION_MASTER_URL`, `AUCTION_MASTER_KEY`). (All done but the tunnel: Cloudflare refused a quick tunnel with a 429 on 2026-12-13, so `.env` points at `http://localhost:8080` for now.)
+- [x] **lead:** Set the spec to `In progress`.
+- [x] **backend:** One read through the tunnel with `curl`: the key's header, a request without the key refused, thinking off, whether `response_format` is honored, what `usage` reports, and the time. Record it in the plan. (Done on localhost; findings in the plan.)
+- [x] **qa:** Run the gates on the new branch.
 
 ## Phase 1: The reader and the eval
 
-- [ ] **backend:** `src/server/auction-master.ts`: the cached prompt, the reading schema, the Claude call with the plan's settings, and every failure as a failed read.
-- [ ] **backend:** Tests with the SDK mocked: a reading with its tokens, each failure, an answer outside the schema, the abort signal.
+- [ ] **backend:** `src/server/auction-master.ts`: the fixed prompt prefix, the reading schema, the call to Strata with the plan's settings, and every failure as a failed read.
+- [ ] **backend:** Tests with `fetch` mocked: a reading with its tokens, each failure, an answer outside the schema, the abort signal.
 - [ ] **backend:** `evals/auction-master/cases.json`: at least 80 cases, about half Spanish, covering every group in the spec.
-- [ ] **backend:** `evals/auction-master/run.ts` and `npm run eval`: invented offers, wrong amounts, missed offers, time per read, cache reads and cost, with a non-zero exit below the bar.
-- [ ] **user:** Review the cases and approve a run.
-- [ ] **backend:** Run the eval until it meets the bar, with the user's approval for each run.
+- [ ] **backend:** `evals/auction-master/run.ts` and `npm run eval`: a warm-up read first, then invented offers, wrong amounts, missed offers, time per read and tokens, with a non-zero exit below the bar.
+- [ ] **user:** Review the cases, and keep Strata running for the runs.
+- [ ] **backend:** Run the eval until it meets the bar. Move to the next model only with the user's OK.
 - [ ] **qa:** Run the gates.
 - [ ] **user:** Check AC-13 and the timing, and approve moving to phase 2.
 
@@ -29,7 +29,7 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 - [ ] **db:** One migration: `messages.user_id` nullable, and the `readings` table. Apply it.
 - [ ] **backend:** The contract: `from` and a nullable `userId` on chat messages, and `offerFrom` and `reading` on a running auction. `lastMessages` keeps the lines.
-- [ ] **backend:** The switch, the per-room arrival queue, the hold on the sale, and `placeBid` with the arrival time and the acceptance time.
+- [ ] **backend:** The switch, the warm-up read at game start, the per-room arrival queue, the hold on the sale, and `placeBid` with the arrival time and the acceptance time.
 - [ ] **backend:** `chat:send` reads messages, `auction:bid` waits its turn, the verdict lines, the `readings` rows, and the log lines per read and per game.
 - [ ] **backend:** Tests with a fake reader: each outcome and line, messages not read, arrival order, a bid box offer waiting, the hold in the last second, a read past 3 seconds, one "can't read" line per auction, offers always the author's.
 - [ ] **frontend:** Auction master lines in the chat: their color, the gavel icon and "Auction master" as text, in the live region.
@@ -49,7 +49,7 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 4: Documentation
 
-- [ ] **lead:** README: the auction master, its switch and credentials, `npm run eval`, the new files, the `readings` table, and how a chat message becomes an offer.
+- [ ] **lead:** README: the auction master, its switch, Strata and its tunnel, `npm run eval`, the new files, the `readings` table, and how a chat message becomes an offer.
 - [ ] **lead:** Record in the spec and the plan anything the build changed.
 - [ ] **lead:** Set milestone 5 to `Done` in the roadmap once the spec is `Done`.
 
@@ -63,7 +63,7 @@ Owners: **user**, **lead**, **db** (database expert), **backend** (backend devel
 
 ## Phase 6: Manual acceptance
 
-Only the user checks these. Use three players (Hosty, Ana and Bruno), each in their own browser or private window, with the dev server started with `AUCTION_MASTER=on`.
+Only the user checks these. Use three players (Hosty, Ana and Bruno), each in their own browser or private window, with the dev server started with `AUCTION_MASTER=on` and Strata running with its tunnel.
 
 - [ ] AC-01: "make it 200" is an offer
 - [ ] AC-02: Jokes and talk aren't offers
@@ -74,7 +74,7 @@ Only the user checks these. Use three players (Hosty, Ana and Bruno), each in th
 - [ ] AC-07: An offer in the last second
 - [ ] AC-08: Messages that aren't read
 - [ ] AC-09: Cancel last offer
-- [ ] AC-10: Switched off, and a wrong key
+- [ ] AC-10: Switched off, a wrong key, and Strata stopped
 - [ ] AC-11: Turn and sale lines, and a reload
 - [ ] AC-12: Messages that try to give orders
 - [ ] AC-13: The eval meets the bar

@@ -127,13 +127,13 @@ Done with [spec 004](specs/004/spec.md):
 
 **Goal:** an AI auction master runs auctions from what players write.
 
-- During an auction, Claude reads each chat message and decides whether it's an offer, and for how much. The server checks the rules, and the auction master announces the verdict.
-- The bid box keeps working when Claude is slow or down.
+- During an auction, a local model reads each chat message and decides whether it's an offer, and for how much. Strata runs the model on the developer's PC, and the server reaches it through a Cloudflare tunnel. The server checks the rules, and the auction master announces the verdict.
+- The bid box keeps working when the model is slow or down.
 - An eval set of typed messages, in Spanish and English and including the tricky cases, tracks missed offers and invented offers separately. Build it before turning the auction master on in games.
 
-**Learn:** the Claude API with structured outputs, prompt caching and effort; slow and failed requests; evals.
+**Learn:** running a model locally with Strata and reaching it through a Cloudflare tunnel; exact answers from a small model; slow and failed requests; evals.
 
-**Decide first:** the auction master's open questions in the intent: unclear messages, undoing a misread offer, languages and the cost per game. Needs an Anthropic API key in `.env`.
+**Decide first:** the auction master's open questions in the intent: unclear messages, undoing a misread offer, languages and the load per game. Needs Strata running on the PC, with its tunnel's address and key in `.env`.
 
 **Demo:** "make it 200" in the chat becomes an accepted offer. "I'd never pay 300, haha" doesn't.
 

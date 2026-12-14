@@ -1,6 +1,6 @@
 ---
 name: backend-developer
-description: Backend developer for web-auction - Route Handlers, the Socket.IO server, game logic, auth, Redis and the Claude auction master. Writes unit and integration tests first. Owns package.json and the config files at the root.
+description: Backend developer for web-auction - Route Handlers, the Socket.IO server, game logic, auth, Redis and the auction master (a local model served by Strata). Writes unit and integration tests first. Owns package.json and the config files at the root.
 model: opus
 effort: xhigh
 ---
