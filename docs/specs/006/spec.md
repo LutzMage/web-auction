@@ -2,7 +2,7 @@
 
 | Author | Spec ID | Status | Branch | Last Updated |
 | --- | --- | --- | --- | --- |
-| Camilo C. Pacheco | 006 | In progress | `feature/006-camera-and-microphone` | 2026-12-07 |
+| Camilo C. Pacheco | 006 | Done | `feature/006-camera-and-microphone` | 2026-12-13 |
 
 ## Summary
 
@@ -69,7 +69,7 @@ The server only relays the setup messages. Video and audio never pass through it
 
 ## Technologies
 
-- **WebRTC in the browser,** with no library: `getUserMedia` for the camera and microphone, and one `RTCPeerConnection` per other player in the call. The page follows the "perfect negotiation" pattern from MDN, so either side can start or change a connection without the two colliding. Each page has one polite and one impolite side, decided by comparing ids. Libraries like simple-peer add little at this size and aren't maintained.
+- **WebRTC in the browser,** with no library: `getUserMedia` for the camera and microphone, and one `RTCPeerConnection` per other player in the call. The page follows the "perfect negotiation" pattern from MDN, so either side can change a connection without the two colliding. Each pair has one polite and one impolite side, decided by comparing ids. The impolite side makes the first offer, and the polite side answers on the offer's own audio and video, so one offer and one answer carry both directions. While a connection isn't up, the impolite side sends a fresh offer, waiting longer each time, because a setup message sent while the other tab is reconnecting is lost. Libraries like simple-peer add little at this size and aren't maintained.
 - **The mesh:** every page connects to every other page in the call, so with 6 players each page sends 5 copies of its video. The camera asks for 640×360 at up to 24 frames per second to keep that upload within a home connection. Echo cancellation and noise suppression stay on, as browsers default.
 - **Signaling over Socket.IO:** offers, answers and address candidates go through the server to one tab, never broadcast. The server checks the shape with Zod, caps the size, and only relays between call tabs in the same room (see Security).
 - **STUN:** a public STUN server (`stun:stun.l.google.com:19302`) tells each browser its public address. The list of servers is one constant, so a TURN server can be added later.
@@ -89,11 +89,11 @@ New and changed events (in `src/lib/events.ts`):
 | Event | Direction | Payload | Reply |
 | --- | --- | --- | --- |
 | `room:members` | server → room | A member gains `call`: null when they have no tab in the call. Otherwise `{ id, camera, mic }`, where `id` names their call tab | |
-| `room:enter` | client → server | Gains `callId`, a random id the tab makes when it loads and keeps across reconnects, and `fresh`, true on the tab's first entry | The tab becomes its player's call tab if it's fresh, already holds the call, or the tab that held it is gone. An older tab gets `call:moved` |
-| `call:here` | client → server | none | `ok`. The tab becomes the call tab, and the older one gets `call:moved` |
+| `room:enter` | client → server | Gains `callId`, a random UUID the tab makes when it loads and keeps across reconnects, and `fresh`, true on the tab's first entry | The tab becomes its player's call tab if it's fresh, already holds the call, or the tab that held it is gone. An older tab gets `call:moved` |
+| `call:here` | client → server | none | `ok`. The tab becomes the call tab, and the older one gets `call:moved`. From a tab without a seat, or one that holds the call already, `ok` changes nothing |
 | `call:moved` | server → one tab | none | |
-| `call:media` | client → server | `{ camera: boolean, mic: boolean }` | `ok`, or an error: `not_call_tab`, or `muted` with `mutedUntil` when `mic` is true during a mute |
-| `call:signal` | client → server | `{ to, description }` or `{ to, candidate }`, where `to` is a call tab's `id` | none. A signal that fails a check is dropped |
+| `call:media` | client → server | `{ camera: boolean, mic: boolean }` | `ok`, or an error: `not_call_tab`, `invalid` for a malformed payload, or `muted` with `mutedUntil` when `mic` is true during a mute |
+| `call:signal` | client → server | `{ to, description }` or `{ to, candidate }`, where `to` is a call tab's `id`. A description is an offer, an answer, a provisional answer or a rollback (which has no SDP) | none. A signal that fails a check is dropped |
 | `call:signal` | server → one tab | `{ from, description }` or `{ from, candidate }`, where `from` is the sender's call tab `id` | |
 
 A mute or its end already sends `room:members` with `mutedUntil` (spec 002). Pages use that to silence a muted player.
@@ -107,7 +107,7 @@ The pages follow [the design guidelines](../../design-guidelines.md) and their r
 Today the room page stacks the header, the Players panel, the game panel and the chat in one narrow column. It moves to the Candy Pop layout:
 
 - **The page** is up to 1232px wide, centered.
-- **The header** runs across the top: the room code, **Copy code** and **Leave room**.
+- **The header** runs across the top, with no card around it: the logo and "Web Auction", a pill with the room code, then **Copy code** and **Leave room**.
 - **Two columns** sit under the header, about 3 : 2.
   - The main column holds the game panel: the item, the timer, the current offer and the offer form.
   - The side column holds the chat.
@@ -140,7 +140,8 @@ The list of member rows becomes a single row of player tiles, in seat order.
   - "No camera found." or "No microphone found."
   - "Muted until 14:05", with the Mic toggle disabled.
   - **Turn on sound**, when the browser holds sound back.
-- **In an older tab,** the toggles give way to "The call is in your other tab" and **Use the call here**.
+- **In an older tab,** the toggles give way to "The call is in your other tab" and **Use the call here**. When no tab holds the call (the call tab closed), a tab still in the room shows "The call isn't on this tab" with the same button.
+- **"Can't connect to their video and sound"** shows on a tile when its connection fails, or isn't up after 8 seconds, and goes away once it connects.
 
 ### Keyboard, screen readers and small screens
 
