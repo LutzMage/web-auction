@@ -8,7 +8,7 @@ It started from this request:
 
 > "I want to practice web sockets, or Real Time in general. Can you give me 3-5 applications of real time, so I can implement them? I want to also study Next, give me real ideas and how to use Next and technologies that work in that environment"
 
-Five ideas came back: a chat with rooms, live notifications with SSE, a collaborative whiteboard, a multiplayer quiz, and a live auction. This project takes the live auction and turns it into a game. That way it also covers the hard parts of the chat (rooms, presence, reconnecting) and of the quiz (the server runs the game and the clock), plus camera and microphone over WebRTC. The auctions are run by an AI **auction master** built with Claude, which adds one more topic: putting a language model inside a real-time system without letting it bend the rules.
+Five ideas came back: a chat with rooms, live notifications with SSE, a collaborative whiteboard, a multiplayer quiz, and a live auction. This project takes the live auction and turns it into a game. That way it also covers the hard parts of the chat (rooms, presence, reconnecting) and of the quiz (the server runs the game and the clock), plus camera and microphone over WebRTC. The auctions are run by an AI **auction master** built on a local model, which adds one more topic: putting a language model inside a real-time system without letting it bend the rules.
 
 It is a study project with no commercial value. No real money is involved, and copyright or licensing of placeholder content (item names, images) is not a concern.
 
@@ -47,7 +47,7 @@ The server is the referee. Clients only send requests, and the server decides.
 
 ## The auction master
 
-The auction master runs every auction the way a human auctioneer would. It announces each item and the marked player, follows what players say and write, recognizes offers and raises, says whether each one counts, reminds everyone of the clock, and closes the sale. It is built with Claude (Anthropic's API) and runs on our server.
+The auction master runs every auction the way a human auctioneer would. It announces each item and the marked player, follows what players say and write, recognizes offers and raises, says whether each one counts, reminds everyone of the clock, and closes the sale. It is a language model that [Strata](https://github.com/Niko1221/Strata) runs on the developer's PC, and our server reaches it through a Cloudflare tunnel.
 
 ### Who decides what
 
@@ -60,20 +60,21 @@ The work is split so that a misunderstanding can't break the game:
 ### How a message is handled
 
 1. A player writes in the chat, or speaks with the microphone on. Speech is turned into text in the speaker's own browser, because voice travels directly between players (WebRTC) and never passes through our server. The text then goes to the server, so the server knows who said it and when it arrived.
-2. The server records the arrival time and sends the message to Claude along with the rules, the current item, the current offer and who made it, every player's money, the time left, and the last few messages. The recent messages are what turn "twenty more" into an amount.
-3. Claude answers in a fixed format: an offer, not an offer, or unclear, plus the amount.
-4. The server checks an offer against the rules and the clock, using the time the message arrived, not the time Claude answered. If the offer is accepted, the server updates the auction and restarts the countdown.
+2. The server records the arrival time and sends the message to the model along with the rules, the current item, the current offer and who made it, every player's money, the time left, and the last few messages. The recent messages are what turn "twenty more" into an amount.
+3. The model answers in a fixed format: an offer, not an offer, or unclear, plus the amount.
+4. The server checks an offer against the rules and the clock, using the time the message arrived, not the time the model answered. If the offer is accepted, the server updates the auction and restarts the countdown.
 5. Everyone gets the verdict at once as a short system message, and the auction master's own line follows.
 
 ### Technical choices
 
-- **One Claude API request per message**, sent from our server. The API key never reaches the browser.
-- **Model: Claude Opus 5.5** (`claude-opus-5-5`) **at low effort.** Each judgment is short, and speed matters with a 10-second clock. Opus 5.5's thinking can't be turned off, so effort is the speed control.
-- **Structured outputs** make Claude answer in an exact JSON shape, so the server never has to interpret free text.
-- **Prompt caching**: the rules and instructions are identical in every request, so once they're long enough to be cached, later requests read them faster and cheaper.
-- **The game state is sent fresh with every request** instead of living in Claude's memory, so the auction master can't drift from the server.
-- **Our server decides when Claude is called and what happens with the answer.** That keeps the auction master fast and predictable. If it later needs to act on its own (commenting on the game, hurrying slow players), that's the time for a tool-using loop or Claude Managed Agents.
-- **The bid box stays.** A button and `/bid 150` work without Claude, so the game stays playable when the API is slow or down, and the game loop can be built and tested before the auction master exists.
+- **A local model, served by Strata on the developer's PC.** Reads cost no money and need no account. Strata serves an OpenAI-style API on the PC, only to requests with its API key, and `cloudflared` opens a Cloudflare tunnel to it.
+- **One request per message**, sent from our server. The tunnel's address and the key stay in the server's `.env` and never reach the browser.
+- **Model: Inkling-2-Mini, in its SQ-10 build (10.5 GB), with thinking turned off.** On the PC's RTX 3060 (12 GB) and 16 GB of memory, it runs from the card and memory with nothing read from the SSD. The bigger SQ-20 streamed a third of itself from the SSD and wrote about a token a second. Each judgment is short, and speed matters with a 10-second clock. If it reads offers badly, SQ-15 or Qwen4-35B-A3B in Strata's 12 GB pack is next. The eval decides.
+- **An exact JSON shape** for every answer, checked with Zod, so the server never has to interpret free text.
+- **A fixed prompt prefix**: the rules and instructions are identical in every request and come first, so Strata reuses them and later reads are faster.
+- **The game state is sent fresh with every request** instead of living in the model's memory, so the auction master can't drift from the server.
+- **Our server decides when the model is called and what happens with the answer.** That keeps the auction master fast and predictable. If it later needs to act on its own (commenting on the game, hurrying slow players), that's the time for a tool-using loop.
+- **The bid box stays.** A button and `/bid 150` work without the model, so the game stays playable when the model is slow or down (the PC off or the tunnel closed), and the game loop can be built and tested before the auction master exists.
 
 ### Making sure it understands
 
@@ -89,7 +90,7 @@ The auction master gets an **eval set**: example messages, both typed and transc
 | What happens with a message it can't make sense of? | It doesn't count as an offer, and the auction master asks the player to say it again or type it |
 | How is a misread offer undone? | The room master can cancel the last accepted offer, and the previous offer becomes the current one again |
 | Which languages do players use? | Spanish and English. The auction master answers in the language of the message |
-| How much may a game cost? | Log the tokens of every request, play a few test games, then cap the requests per game if needed |
+| How much load may a game put on the PC? | Log the tokens and time of every read, play a few test games, then cap the reads per game if needed |
 
 ## What each part teaches
 
@@ -106,7 +107,7 @@ The auction master gets an **eval set**: example messages, both typed and transc
 | PostgreSQL + Drizzle | Schema, migrations, transactions: users, rooms, bans, items, results |
 | Redis | Live game state, atomic updates, rate limits |
 | Zod | Validating every message and form a client sends, and every answer the auction master returns |
-| Claude API | The auction master: prompts, structured outputs, prompt caching, effort, slow or failed requests |
+| Local models (Strata) | The auction master: prompts, exact JSON answers from a small model, prompt prefix reuse, a model server reached through a Cloudflare tunnel, slow or failed requests |
 | Evals | Measuring how well the auction master reads offers, before and after every change |
 | Speech in the browser | Speech recognition for spoken offers, speech synthesis for the auction master's voice |
 
@@ -117,7 +118,7 @@ The auction master gets an **eval set**: example messages, both typed and transc
 - **Guest sign-in.** A player only picks a nickname, so friends can join without creating accounts, and you can test several players at once with private browser windows. Known limit: a banned guest can come back as a new guest. If bans need to stick, add a GitHub or Discord login.
 - **Camera and microphone run as a WebRTC mesh**: every player connects directly to every other player, and Socket.IO relays the setup messages. This works well up to about 6 players. During development a public STUN server is enough. Players on strict networks will need a TURN server later.
 - **PostgreSQL keeps permanent records, and Redis keeps the live game state.** With the state in Redis, restarting the server doesn't wipe a running game. In development the server restarts every time you save server code.
-- **The auction master is Claude, called by our server.** Claude works out what players meant, and the server checks the rules. Details in [The auction master](#the-auction-master).
+- **The auction master is a local model, called by our server.** Strata runs it on the developer's PC, behind a Cloudflare tunnel. The model works out what players meant, and the server checks the rules. Details in [The auction master](#the-auction-master).
 
 ## Open questions
 
@@ -149,7 +150,7 @@ The answers change the game loop, so settle them before writing it. Each one has
 - A public list of rooms or matchmaking. Rooms are joined by code.
 - Running more than one server process. Game timers live in a single process.
 - Native mobile apps.
-- Training or fine-tuning a model. The auction master uses Claude as it is, steered by its instructions and checked with the eval set.
+- Training or fine-tuning a model. The auction master uses an open model as it is, steered by its instructions and checked with the eval set.
 
 ## Suggested build order
 

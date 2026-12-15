@@ -13,14 +13,16 @@ import {
 } from "@/lib/events";
 import { normalizeRoomCode } from "@/lib/room-code";
 import { redis } from "@/lib/redis";
-import { auctionState, closeAuction, overdueAuctions, overdueBreaks, placeBid } from "./auction";
+import { auctionState, cancelOffer, closeAuction, overdueAuctions, overdueBreaks, placeBid } from "./auction";
 import { callOf, callTabRoom, clearCall, dropCallTab, enterCall, micOff, setMedia, signalRoute, takeCall } from "./call";
 import { lastMessages, sendMessage } from "./chat";
+import { logGameTotals, readChat, sayToRoom, warmUpReader, type Reader } from "./chat-offers";
 import { gameState, nextTurn, startGame, startTurnAfterBreak } from "./game";
 import { clearGrace, GRACE_KEY, GRACE_MS, startGrace } from "./grace";
-import type { AppServer, SocketData } from "./io";
+import { roomChannel, type AppServer, type SocketData } from "./io";
 import { banMember, muteMember, transferMaster, unbanMember, unmuteMember, type ModerationResult } from "./moderation";
 import { mutesOf } from "./mute";
+import { arrive, pendingSince } from "./offer-queue";
 import { allSeats, bannedPlayers, currentSeat, leaveRoom, roomCodeStatus, seatedMembers } from "./rooms";
 
 type AppSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
@@ -28,7 +30,6 @@ type AppSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<strin
 const SWEEP_EVERY_MS = 5_000;
 // Offers are refused by the end time, not by this sweep, so it only delays the "Sold" message and the next turn.
 const GAME_SWEEP_EVERY_MS = 250;
-const roomChannel = (roomId: string) => `room:${roomId}`;
 const userChannel = (userId: string) => `user:${userId}`;
 
 // The one place that builds members and bans, for both the room:enter snapshot and room:members.
@@ -56,17 +57,38 @@ export async function broadcastMembers(io: AppServer, roomId: string): Promise<v
 }
 
 // serverNow is stamped here, as the state is sent, so pages measure their clock against a fresh time.
-async function broadcastAuction(io: AppServer, roomId: string): Promise<void> {
-  io.to(roomChannel(roomId)).emit("auction:state", await auctionState(roomId));
+async function broadcastAuction(io: AppServer, roomId: string, now = Date.now()): Promise<void> {
+  io.to(roomChannel(roomId)).emit("auction:state", await auctionState(roomId, now));
 }
 
 /** A turn started or ended, or the game did: the room hears the game, the auction, and the new money and cards. */
-async function broadcastPlay(io: AppServer, roomId: string): Promise<void> {
+async function broadcastPlay(io: AppServer, roomId: string) {
   const [game, auction, people] = await Promise.all([gameState(roomId), auctionState(roomId), roomPeople(io, roomId)]);
   const room = io.to(roomChannel(roomId));
   room.emit("game:state", game);
   room.emit("auction:state", auction);
   room.emit("room:members", people);
+  if (game.status === "finished") logGameTotals(game.id).catch((err) => console.error("auction master: game totals failed", err));
+  return { game, auction };
+}
+
+/** A turn started: the room hears the play, then, with the auction master on, the turn's line. */
+async function turnStarted(io: AppServer, roomId: string, reader: Reader | null): Promise<void> {
+  const { game, auction } = await broadcastPlay(io, roomId);
+  if (!reader || game.status !== "running" || auction.status !== "running") return;
+  const { item, marked } = auction;
+  await sayToRoom(io, roomId, { kind: "turn", turn: game.turn, item: item.name, price: item.startingPrice, marked: marked.name });
+}
+
+/**
+ * The socket's place in its room's arrival order (spec 005), taken before the handler's first await so the order
+ * is the order events reached the server. Null outside a room: its event will be refused anyway.
+ */
+function arrival(socket: AppSocket, arrivedAt: number) {
+  const channel = [...socket.rooms].find((r) => r.startsWith("room:"));
+  if (!channel) return null;
+  const roomId = channel.slice("room:".length);
+  return { roomId, ticket: arrive(roomId, arrivedAt) };
 }
 
 /** Tells the room a seat freed, then takes that player's tabs out of the room. */
@@ -80,8 +102,11 @@ async function seatFreed(io: AppServer, userId: string, roomId: string): Promise
   io.in(userChannel(userId)).socketsLeave(roomChannel(roomId));
 }
 
-/** Attaches the room events. server.ts calls it after its auth middleware has set socket.data.user. */
-export function registerRoomHandlers(io: AppServer): void {
+/**
+ * Attaches the room events. server.ts calls it after its auth middleware has set socket.data.user. `reader`: the
+ * auction master's, or null when it's switched off (spec 005): then no message is read and offers don't queue.
+ */
+export function registerRoomHandlers(io: AppServer, reader: Reader | null = null): void {
   io.on("connection", (socket) => {
     const userId = socket.data.user.id;
     // Lets a leave or the sweep reach every tab of this player.
@@ -100,6 +125,9 @@ export function registerRoomHandlers(io: AppServer): void {
 
     socket.on("chat:send", async (payload, ack) => {
       if (typeof ack !== "function") return;
+      // With the auction master on, the message may be an offer: it takes its place in the arrival order now.
+      const arrived = reader ? arrival(socket, Date.now()) : null;
+      let reading = false;
       try {
         const parsed = ChatSendPayload.safeParse(payload);
         if (!parsed.success) return ack({ ok: false, error: "invalid" });
@@ -109,8 +137,15 @@ export function registerRoomHandlers(io: AppServer): void {
         // its pending copy never shows twice.
         socket.to(roomChannel(sent.roomId)).emit("chat:message", sent.message);
         ack({ ok: true, message: sent.message });
+        // After the ack, on its own: the message shows at once, and readChat never throws.
+        if (reader && arrived?.roomId === sent.roomId && sent.message.from === "player") {
+          reading = true;
+          void readChat(io, reader, arrived.ticket, sent.roomId, sent.message);
+        }
       } catch (err) {
         console.error("chat:send failed", err);
+      } finally {
+        if (!reading) arrived?.ticket.drop();
       }
     });
 
@@ -151,7 +186,8 @@ export function registerRoomHandlers(io: AppServer): void {
       try {
         const started = await startGame(userId);
         if (!started.ok) return ack(started);
-        await broadcastPlay(io, started.roomId);
+        if (reader) warmUpReader(reader);
+        await turnStarted(io, started.roomId, reader);
         ack({ ok: true });
       } catch (err) {
         console.error("game:start failed", err);
@@ -163,7 +199,7 @@ export function registerRoomHandlers(io: AppServer): void {
       try {
         const next = await nextTurn(userId);
         if (!next.ok) return ack(next);
-        await broadcastPlay(io, next.roomId);
+        await turnStarted(io, next.roomId, reader);
         ack({ ok: true });
       } catch (err) {
         console.error("game:next failed", err);
@@ -173,16 +209,42 @@ export function registerRoomHandlers(io: AppServer): void {
     // Mute doesn't apply: an offer isn't a chat message (spec 003).
     socket.on("auction:bid", async (payload, ack) => {
       if (typeof ack !== "function") return;
+      // Timed here, when the offer reaches the server: its clock decides, never the page's. With the auction
+      // master on, it also waits its turn behind messages that arrived earlier and are still being read.
+      const arrivedAt = Date.now();
+      const arrived = reader ? arrival(socket, arrivedAt) : null;
       try {
         const parsed = AuctionBidPayload.safeParse(payload);
         if (!parsed.success) return ack({ ok: false, error: "invalid" });
-        // Timed here, when the offer reaches the server: its clock decides, never the page's.
-        const bid = await placeBid(userId, parsed.data.amount, Date.now());
-        if (!bid.ok) return ack(bid);
-        await broadcastAuction(io, bid.roomId);
-        ack({ ok: true });
+        // The broadcast is part of the turn, so the room sees offers in the order they applied.
+        const offer = async () => {
+          const bid = await placeBid(userId, parsed.data.amount, Date.now(), arrivedAt);
+          if (bid.ok) await broadcastAuction(io, bid.roomId);
+          return bid;
+        };
+        const bid = arrived ? await arrived.ticket.run(offer) : await offer();
+        ack(bid.ok ? { ok: true } : bid);
       } catch (err) {
         console.error("auction:bid failed", err);
+      } finally {
+        arrived?.ticket.drop(); // no-op once it ran
+      }
+    });
+
+    // Cancel last offer (spec 005). Not queued behind reads: its Lua step orders it against offers, and it undoes
+    // what has applied, not what's still being read.
+    socket.on("auction:cancel", async (ack) => {
+      if (typeof ack !== "function") return;
+      try {
+        const cancel = await cancelOffer(userId);
+        if (!cancel.ok) return ack(cancel);
+        await broadcastAuction(io, cancel.roomId);
+        if (reader) {
+          await sayToRoom(io, cancel.roomId, { kind: "cancelled", ...cancel.cancelled, restored: cancel.restored });
+        }
+        ack({ ok: true });
+      } catch (err) {
+        console.error("auction:cancel failed", err);
       }
     });
 
@@ -357,11 +419,12 @@ export function startGraceSweep(io: AppServer): void {
  * Closes every auction whose countdown ended by `now`, then starts the next turn of every room whose break ended
  * by `now`, and tells each room. Stands in for a timer per auction and per break: nothing to re-arm on an offer
  * or a Next card, and after a restart the first pass catches up on whatever ended while the server was down.
+ * `reader`: as for registerRoomHandlers; with it, turn and sale lines go to the chat.
  */
-export async function sweepGames(io: AppServer, now = Date.now()): Promise<void> {
+export async function sweepGames(io: AppServer, now = Date.now(), reader: Reader | null = null): Promise<void> {
   for (const roomId of await overdueAuctions(now)) {
     try {
-      if (await closeAuction(roomId, now)) await broadcastPlay(io, roomId);
+      await sweepAuction(io, roomId, now, reader);
     } catch (err) {
       // The auction stays in Redis, so the next pass tries again.
       console.error("auction sweep failed", roomId, err);
@@ -371,7 +434,8 @@ export async function sweepGames(io: AppServer, now = Date.now()): Promise<void>
     try {
       // Null: Next card claimed the break first. "none": the room closed, or a turn is already on.
       const outcome = await startTurnAfterBreak(roomId, now);
-      if (outcome === "started" || outcome === "finished") await broadcastPlay(io, roomId);
+      if (outcome === "started") await turnStarted(io, roomId, reader);
+      if (outcome === "finished") await broadcastPlay(io, roomId);
     } catch (err) {
       // startTurnAfterBreak gave the break back, so the next pass tries again.
       console.error("turn sweep failed", roomId, err);
@@ -379,13 +443,39 @@ export async function sweepGames(io: AppServer, now = Date.now()): Promise<void>
   }
 }
 
-export function startGameSweep(io: AppServer): void {
+// Each held room's pending arrival the room last heard about, so a hold is announced once, not every pass.
+const announcedHolds = new Map<string, number>();
+
+/**
+ * Closes the room's auction if its countdown ended by `now`, unless something that arrived before the end is still
+ * being read or waiting its turn (spec 005): then the sale waits, and the room hears that offers are being read.
+ */
+export async function sweepAuction(io: AppServer, roomId: string, now = Date.now(), reader: Reader | null = null): Promise<void> {
+  const pending = pendingSince(roomId);
+  const closed = await closeAuction(roomId, now, pending);
+  if (closed === "held") {
+    if (pending !== null && announcedHolds.get(roomId) !== pending) {
+      announcedHolds.set(roomId, pending);
+      await broadcastAuction(io, roomId, now);
+    }
+    return;
+  }
+  announcedHolds.delete(roomId);
+  if (!closed) return;
+  const { auction } = await broadcastPlay(io, roomId);
+  // "sold" unless Next card started the next turn in between: then that turn's line follows instead.
+  if (reader && auction.status === "sold") {
+    await sayToRoom(io, roomId, { kind: "sold", item: auction.item.name, buyer: auction.buyer.name, price: auction.price });
+  }
+}
+
+export function startGameSweep(io: AppServer, reader: Reader | null = null): void {
   // One pass at a time: with a slow database, passes every 250 ms would pile up claiming the same entries.
   let busy = false;
   setInterval(() => {
     if (busy) return;
     busy = true;
-    sweepGames(io)
+    sweepGames(io, Date.now(), reader)
       .catch((err) => console.error("game sweep failed", err))
       .finally(() => (busy = false));
   }, GAME_SWEEP_EVERY_MS);

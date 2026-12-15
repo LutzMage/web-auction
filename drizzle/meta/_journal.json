@@ -57,6 +57,20 @@
       "when": 1796493205365,
       "tag": "0007_games_room_started_index",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797259770193,
+      "tag": "0008_auction_master_readings",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797260798924,
+      "tag": "0009_readings_amount_bigint",
+      "breakpoints": true
     }
   ]
 }

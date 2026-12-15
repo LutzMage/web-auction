@@ -118,16 +118,20 @@ export function ChatPanel({
         }}
         className={`flex flex-col gap-3 overflow-y-auto rounded-chip ${empty ? "sr-only" : "h-[min(24rem,50dvh)]"}`}
       >
-        {messages.map((m) => (
-          <Bubble
-            key={m.id}
-            mine={m.userId === me}
-            name={m.name}
-            color={seatColor(m.userId)}
-            at={time(m.sentAt)}
-            body={m.body}
-          />
-        ))}
+        {messages.map((m) =>
+          m.from === "auction_master" ? (
+            <MasterLine key={m.id} name={m.name} at={time(m.sentAt)} body={m.body} />
+          ) : (
+            <Bubble
+              key={m.id}
+              mine={m.userId === me}
+              name={m.name}
+              color={seatColor(m.userId)}
+              at={time(m.sentAt)}
+              body={m.body}
+            />
+          ),
+        )}
         {outbox.map((m) => (
           <Bubble
             key={`local-${m.localId}`}
@@ -221,6 +225,25 @@ export function ChatPanel({
         )}
       </form>}
     </section>
+  );
+}
+
+// A line from the auction master: its own bubble (brand-soft, with the pointed corner), a gavel, and the name as text,
+// so the difference isn't color alone. It has no author, so none of a player's message actions apply. It sits in the
+// same log as the players' messages, so screen readers hear it the same way.
+function MasterLine({ name, at, body }: { name: string; at: string; body: string }) {
+  return (
+    <li className="flex min-w-0 flex-col items-start gap-1">
+      <p className="flex items-center gap-1.5 text-xs font-bold text-brand-deep">
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M14 13l-8.5 8.5a2.1 2.1 0 0 1-3-3L11 10M16 16l6-6M8 8l6-6M9 7l8 8M21 11l-8-8" />
+        </svg>
+        <span>{name}</span>
+        <time>{at}</time>
+      </p>
+      {/* Plain text, wrapped like a player's: a long line widens nothing. */}
+      <p className="max-w-[90%] whitespace-pre-wrap rounded-[18px_18px_18px_6px] bg-brand-soft px-3 py-2 text-sm text-ink [overflow-wrap:anywhere]">{body}</p>
+    </li>
   );
 }
 

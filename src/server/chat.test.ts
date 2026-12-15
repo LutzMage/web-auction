@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import { db } from "@/db";
 import { users } from "@/db/schema";
-import { lastMessages, sendMessage } from "./chat";
+import { lastMessages, sendMessage, storeLine } from "./chat";
 import { clearMute, MUTE_MS, startMute } from "./mute";
 import { createRoom, currentSeat } from "./rooms";
 
@@ -31,7 +31,7 @@ describe("sendMessage", () => {
     const { userId, roomId } = await seatedPlayer();
     const before = Date.now();
     const sent = await sendMessage(userId, "hello");
-    expect(sent).toMatchObject({ ok: true, roomId, message: { userId, name: "player", body: "hello" } });
+    expect(sent).toMatchObject({ ok: true, roomId, message: { from: "player", userId, name: "player", body: "hello" } });
     if (!sent.ok) return;
     expect(Date.parse(sent.message.sentAt)).toBeGreaterThanOrEqual(before - 1000); // DB and Node clocks may differ slightly
     expect(await lastMessages(roomId)).toEqual([sent.message]);
@@ -48,6 +48,23 @@ describe("sendMessage", () => {
     expect(stored.map((m) => m.body)).toEqual(["one", "two", "three"]);
     expect(stored[0].id).toBeLessThan(stored[1].id);
     expect(stored[1].id).toBeLessThan(stored[2].id);
+  });
+});
+
+describe("the auction master's lines", () => {
+  test("are stored among players' messages, in order, with no user and the name Auction master", async () => {
+    const { userId, roomId } = await seatedPlayer();
+    const sent = await sendMessage(userId, "200");
+    const line = await storeLine(roomId, "player, $200 is in. 10 seconds!");
+    expect(line).toEqual({
+      id: expect.any(Number),
+      from: "auction_master",
+      userId: null,
+      name: "Auction master",
+      body: "player, $200 is in. 10 seconds!",
+      sentAt: expect.any(String),
+    });
+    expect(await lastMessages(roomId)).toEqual([sent.ok && sent.message, line]);
   });
 });
 

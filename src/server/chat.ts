@@ -26,15 +26,23 @@ async function takeSlot(userId: string, now: number): Promise<boolean> {
   return taken === 1;
 }
 
+export const AUCTION_MASTER_NAME = "Auction master";
+
+// A left join: the auction master's lines have no user (spec 005).
 function selectMessages() {
   return db
     .select({ id: messages.id, userId: messages.userId, name: users.name, body: messages.body, createdAt: messages.createdAt })
     .from(messages)
-    .innerJoin(users, eq(users.id, messages.userId));
+    .leftJoin(users, eq(users.id, messages.userId));
 }
 
-function toChatMessage({ createdAt, ...m }: Omit<ChatMessage, "sentAt"> & { createdAt: Date }): ChatMessage {
-  return { ...m, sentAt: createdAt.toISOString() };
+type Row = { id: number; userId: string | null; name: string | null; body: string; createdAt: Date };
+
+function toChatMessage({ id, userId, name, body, createdAt }: Row): ChatMessage {
+  const sentAt = createdAt.toISOString();
+  return userId === null
+    ? { id, from: "auction_master", userId: null, name: AUCTION_MASTER_NAME, body, sentAt }
+    : { id, from: "player", userId, name: name ?? "", body, sentAt };
 }
 
 /** The room's last 50 messages, oldest first. */
@@ -63,4 +71,10 @@ export async function sendMessage(
   const [{ id }] = await db.insert(messages).values({ roomId: seat.roomId, userId, body }).returning({ id: messages.id });
   const [row] = await selectMessages().where(eq(messages.id, id));
   return { ok: true, roomId: seat.roomId, message: toChatMessage(row) };
+}
+
+/** Stores an auction master line in the room: no author, so mute and the rate limit don't apply. */
+export async function storeLine(roomId: string, body: string): Promise<ChatMessage> {
+  const [row] = await db.insert(messages).values({ roomId, userId: null, body }).returning({ id: messages.id, createdAt: messages.createdAt });
+  return toChatMessage({ ...row, userId: null, name: null, body });
 }

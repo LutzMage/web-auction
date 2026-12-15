@@ -1,0 +1,1 @@
+ALTER TABLE "readings" ALTER COLUMN "amount" SET DATA TYPE bigint;

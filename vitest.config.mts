@@ -14,7 +14,7 @@ testRedisUrl.pathname = "/1";
 export default defineConfig({
   resolve: { tsconfigPaths: true },
   test: {
-    include: ["src/**/*.test.{ts,tsx}"],
+    include: ["src/**/*.test.{ts,tsx}", "evals/**/*.test.ts"],
     env: { DATABASE_URL: testDatabaseUrl.href, REDIS_URL: testRedisUrl.href },
     globalSetup: ["./vitest.global-setup.ts"],
   },

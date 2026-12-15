@@ -7,6 +7,9 @@ export type SocketData = {
   /** The room this socket last entered, and its tab's callId: what call:here needs. */
   call?: { roomId: string; callId: string };
 };
+/** The Socket.IO room of everyone in a game room. */
+export const roomChannel = (roomId: string) => `room:${roomId}`;
+
 export type AppServer = Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
 
 // Next.js bundles Server Actions and route handlers apart from server.ts, so a plain module

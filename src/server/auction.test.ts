@@ -10,11 +10,15 @@ import {
   auctionKey,
   auctionState,
   BREAK_MS,
+  cancelOffer,
   closeAuction,
+  dropAuction,
+  offersKey,
   placeBid,
   TURN_STARTS_KEY,
 } from "./auction";
 import { nextTurn, startGame } from "./game";
+import { arrive, pendingSince } from "./offer-queue";
 import { banMember, muteMember } from "./moderation";
 import { createRoom, joinRoom, leaveRoom, seatedMembers } from "./rooms";
 
@@ -100,6 +104,8 @@ describe("a turn", () => {
       marked: { userId: expect.any(String), name: expect.stringMatching(/^player [12]$/) },
       offer: null,
       bidder: null,
+      offerFrom: null,
+      reading: false,
       endsAt: now + AUCTION_MS,
       serverNow: now,
     });
@@ -430,5 +436,159 @@ describe("placeBid", () => {
     expect(await placeBid(bidder, sp, now + AUCTION_MS + 2)).toEqual({ ok: false, error: "ended" });
     expect(await running(roomId)).toMatchObject({ offer: null, bidder: null });
     vi.restoreAllMocks();
+  });
+});
+
+describe("offers read from the chat (spec 005)", () => {
+  async function chatGame() {
+    const game = await newGame(3);
+    const auction = await running(game.roomId, game.now);
+    const [bidder, other] = game.players.filter((p) => p !== auction.marked.userId);
+    return { ...game, sp: auction.item.startingPrice, endsAt: auction.endsAt, bidder, other };
+  }
+
+  test("an offer is on time by its arrival, and the countdown restarts from when it's accepted", async () => {
+    const { roomId, sp, endsAt, bidder, other } = await chatGame();
+    expect(await running(roomId)).toMatchObject({ offer: null, offerFrom: null, reading: false });
+    // Read while the countdown ran out: it arrived a millisecond before the end.
+    expect(await placeBid(bidder, sp, endsAt + 2_000, endsAt - 1, "chat")).toEqual({ ok: true, roomId });
+    expect(await running(roomId, endsAt + 2_000)).toMatchObject({ offer: sp, offerFrom: "chat", endsAt: endsAt + 2_000 + AUCTION_MS });
+    // Arrived at the (new) end: too late, however early it's applied.
+    const newEnd = endsAt + 2_000 + AUCTION_MS;
+    expect(await placeBid(other, sp + 1, newEnd - 5_000, newEnd, "chat")).toEqual({ ok: false, error: "ended" });
+  });
+
+  test("a bid box offer is marked bid_box, by default", async () => {
+    const { roomId, now, sp, bidder, other } = await chatGame();
+    await placeBid(bidder, sp, now + 1, now + 1, "chat");
+    expect(await placeBid(other, sp + 1, now + 2)).toEqual({ ok: true, roomId });
+    expect(await running(roomId, now + 2)).toMatchObject({ offer: sp + 1, offerFrom: "bid_box" });
+  });
+
+  test("the sale waits while an arrival before the end is pending, and reports reading meanwhile", async () => {
+    const { roomId, gameId, endsAt } = await chatGame();
+    const ticket = arrive(roomId, endsAt - 1);
+    expect(await running(roomId, endsAt - 1)).toMatchObject({ reading: false }); // the countdown hasn't ended
+    expect(await running(roomId, endsAt)).toMatchObject({ reading: true });
+    expect(await closeAuction(roomId, endsAt, pendingSince(roomId))).toBe("held");
+    expect(await salesIn(gameId)).toEqual([]);
+
+    ticket.drop();
+    expect(await running(roomId, endsAt)).toMatchObject({ reading: false });
+    expect(await closeAuction(roomId, endsAt, pendingSince(roomId))).toBe(true);
+    expect(await salesIn(gameId)).toHaveLength(1);
+  });
+
+  test("an arrival at or after the end holds nothing: it's too late anyway", async () => {
+    const { roomId, gameId, endsAt } = await chatGame();
+    expect(await closeAuction(roomId, endsAt, endsAt)).toBe(true);
+    expect(await salesIn(gameId)).toHaveLength(1);
+  });
+});
+
+describe("cancelOffer (spec 005)", () => {
+  /** A game of 3 in turn 1: the room master, and two players who are neither the master nor marked when possible. */
+  async function cancelGame() {
+    const game = await newGame(3);
+    const auction = await running(game.roomId, game.now);
+    const [ana, bruno] = game.players.filter((p) => p !== game.master);
+    const nameOf = async (id: string) => (await db.select({ name: users.name }).from(users).where(eq(users.id, id)))[0].name;
+    return { ...game, sp: auction.item.startingPrice, endsAt: auction.endsAt, ana, bruno, anaName: await nameOf(ana), brunoName: await nameOf(bruno) };
+  }
+  const chat = (userId: string, amount: number, now: number) => placeBid(userId, amount, now, now, "chat");
+  const offersLeft = (roomId: string) => redis.llen(offersKey(roomId));
+
+  test("refusals, in order: not the room master, then no auction, then an offer that didn't come from the chat", async () => {
+    const [stranger] = await newPlayers(1);
+    const { roomId, master, now, sp, ana, bruno } = await cancelGame();
+    expect(await cancelOffer(master, now)).toEqual({ ok: false, error: "not_from_chat" }); // no offer yet
+    await chat(ana, sp, now + 1);
+    expect(await cancelOffer(stranger, now + 2)).toEqual({ ok: false, error: "not_master" }); // no seat
+    expect(await cancelOffer(bruno, now + 2)).toEqual({ ok: false, error: "not_master" }); // in the room, not its master
+    await placeBid(bruno, sp + 1, now + 3); // from the bid box
+    expect(await cancelOffer(master, now + 4)).toEqual({ ok: false, error: "not_from_chat" });
+    // The countdown has ended: the sale is due, so there's nothing left to cancel.
+    await chat(ana, sp + 2, now + 5);
+    const end = now + 5 + AUCTION_MS;
+    expect(await cancelOffer(master, end)).toEqual({ ok: false, error: "no_auction" });
+    expect(await closeAuction(roomId, end)).toBe(true);
+    expect(await cancelOffer(master, end + 1)).toEqual({ ok: false, error: "no_auction" }); // a break
+    expect(await cancelOffer(bruno, end + 1)).toEqual({ ok: false, error: "not_master" }); // still checked first
+  });
+
+  test("walks back one offer at a time while the current one came from the chat, restarting the countdown each time", async () => {
+    const { roomId, master, now, sp, ana, bruno, anaName, brunoName } = await cancelGame();
+    await placeBid(bruno, sp, now + 1); // bid box
+    await chat(ana, sp + 10, now + 2);
+    await chat(bruno, sp + 20, now + 3);
+    expect(await offersLeft(roomId)).toBe(2);
+
+    expect(await cancelOffer(master, now + 4_000)).toEqual({
+      ok: true,
+      roomId,
+      cancelled: { name: brunoName, amount: sp + 20 },
+      restored: { name: anaName, amount: sp + 10 },
+    });
+    expect(await running(roomId, now + 4_000)).toMatchObject({
+      offer: sp + 10,
+      bidder: { userId: ana, name: anaName },
+      offerFrom: "chat",
+      endsAt: now + 4_000 + AUCTION_MS,
+    });
+    expect(Number(await redis.zscore(AUCTION_ENDS_KEY, roomId))).toBe(now + 4_000 + AUCTION_MS);
+
+    expect(await cancelOffer(master, now + 5_000)).toMatchObject({ ok: true, restored: { name: brunoName, amount: sp } });
+    expect(await running(roomId, now + 5_000)).toMatchObject({ offer: sp, bidder: { userId: bruno }, offerFrom: "bid_box", endsAt: now + 5_000 + AUCTION_MS });
+    // A bid box offer is current again: it stays.
+    expect(await cancelOffer(master, now + 6_000)).toEqual({ ok: false, error: "not_from_chat" });
+    expect(await offersLeft(roomId)).toBe(0);
+
+    // The restored offer is a real one: it buys the card.
+    expect(await closeAuction(roomId, now + 5_000 + AUCTION_MS)).toBe(true);
+    expect(await auctionState(roomId)).toMatchObject({ status: "sold", buyer: { userId: bruno }, price: sp });
+  });
+
+  test("with no earlier offer, the auction has none again, and a new offer starts from the starting price", async () => {
+    const { roomId, master, now, sp, ana, bruno, anaName } = await cancelGame();
+    await chat(ana, sp + 50, now + 1);
+    expect(await cancelOffer(master, now + 2)).toEqual({ ok: true, roomId, cancelled: { name: anaName, amount: sp + 50 }, restored: null });
+    expect(await running(roomId, now + 2)).toMatchObject({ offer: null, bidder: null, offerFrom: null, endsAt: now + 2 + AUCTION_MS });
+    expect(await cancelOffer(master, now + 3)).toEqual({ ok: false, error: "not_from_chat" });
+    expect(await placeBid(bruno, sp, now + 4)).toEqual({ ok: true, roomId });
+  });
+
+  test("a cancel and an offer at the same moment apply one after the other, never interleaved", async () => {
+    for (let i = 0; i < 5; i++) {
+      const { roomId, master, now, sp, ana, bruno } = await cancelGame();
+      await placeBid(bruno, sp, now + 1);
+      await chat(ana, sp + 10, now + 2);
+      // The master's own bid box offer races their cancel of Ana's.
+      const [cancel, bid] = await Promise.all([cancelOffer(master, now + 3), placeBid(master, sp + 20, now + 3)]);
+      expect(bid).toEqual({ ok: true, roomId });
+      expect(await running(roomId, now + 3)).toMatchObject({ offer: sp + 20, bidder: { userId: master }, offerFrom: "bid_box" });
+      if (cancel.ok) {
+        // The cancel went first: Ana's offer is gone, and the bid replaced Bruno's.
+        expect(await redis.lrange(offersKey(roomId), 0, -1)).toHaveLength(1);
+      } else {
+        // The bid went first: the current offer is from the bid box, so nothing is cancelled.
+        expect(cancel).toEqual({ ok: false, error: "not_from_chat" });
+        expect(await redis.lrange(offersKey(roomId), 0, -1)).toHaveLength(2);
+      }
+    }
+  });
+
+  test("the list of earlier offers goes with the auction: after the sale, and when the room closes", async () => {
+    const { roomId, now, sp, ana, bruno } = await cancelGame();
+    await placeBid(bruno, sp, now + 1);
+    await chat(ana, sp + 1, now + 2);
+    expect(await offersLeft(roomId)).toBe(1);
+    expect(await closeAuction(roomId, now + 2 + AUCTION_MS)).toBe(true);
+    expect(await redis.exists(offersKey(roomId))).toBe(0);
+
+    const game = await cancelGame();
+    await placeBid(game.bruno, game.sp, game.now + 1);
+    await chat(game.ana, game.sp + 1, game.now + 2);
+    await dropAuction(game.roomId);
+    expect(await redis.exists(offersKey(game.roomId))).toBe(0);
   });
 });

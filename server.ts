@@ -3,6 +3,7 @@ import next from "next";
 import { Server } from "socket.io";
 import { setIo, type AppServer } from "./src/server/io";
 import { seedBreaks } from "./src/server/game";
+import { readerFromEnv } from "./src/server/chat-offers";
 import { registerRoomHandlers, seedGrace, startGameSweep, startGraceSweep } from "./src/server/presence";
 import { sessionUser } from "./src/server/session";
 
@@ -29,14 +30,15 @@ app.prepare().then(async () => {
     }
   });
 
-  registerRoomHandlers(io);
+  const reader = readerFromEnv();
+  registerRoomHandlers(io, reader);
   // Before listening: every seat gets a deadline (unless it has one), then the sweep frees the expired ones.
   await seedGrace();
   startGraceSweep(io);
   // Running auctions and breaks live in Redis: the first pass closes any auction whose countdown ended while the
   // server was down, and starts any turn whose break did. A game left with neither gets a break that ends now.
   await seedBreaks();
-  startGameSweep(io);
+  startGameSweep(io, reader);
 
   httpServer.listen(port, () => {
     console.log(`> Ready on http://localhost:${port} (${dev ? "development" : "production"})`);

@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { useEffect, useOptimistic, useState, useTransition } from "react";
-import { primaryButton, primaryButtonBig } from "@/components/button-styles";
+import { primaryButton, primaryButtonBig, secondaryButton } from "@/components/button-styles";
 
 import type { AuctionState, GameResult, GameState, PlayerStatus } from "@/lib/events";
 import { familiesWithBonus } from "./game-text";
@@ -53,6 +53,7 @@ export function AuctionPanel({
   onStartGame,
   onNext,
   onBid,
+  onCancel,
 }: {
   auction: AuctionState;
   offset: number;
@@ -74,6 +75,8 @@ export function AuctionPanel({
   onNext: () => void;
   // Sends an offer. Resolves to the reason it was refused, or null when accepted.
   onBid: (amount: number) => Promise<string | null>;
+  // Takes back the last offer. Resolves to the reason it was refused, or null when it worked.
+  onCancel: () => Promise<string | null>;
 }) {
   const needsPlayers = seated < 2;
   return (
@@ -94,7 +97,7 @@ export function AuctionPanel({
             Turn {game.turn} · {game.cardsLeft} {game.cardsLeft === 1 ? "card" : "cards"} left
           </p>
           {auction.status === "running" ? (
-            <RunningAuction auction={auction} offset={offset} me={me} mine={mine} onBid={onBid} />
+            <RunningAuction auction={auction} offset={offset} me={me} mine={mine} isMaster={isMaster} onBid={onBid} onCancel={onCancel} />
           ) : (
             <Break
               sale={auction.status === "sold" ? auction : null}
@@ -185,13 +188,17 @@ function RunningAuction({
   offset,
   me,
   mine,
+  isMaster,
   onBid,
+  onCancel,
 }: {
   auction: Running;
   offset: number;
   me: string;
   mine: Mine;
+  isMaster: boolean;
   onBid: (amount: number) => Promise<string | null>;
+  onCancel: () => Promise<string | null>;
 }) {
   const seconds = useSecondsLeft(auction.endsAt, offset);
   const { item } = auction;
@@ -210,6 +217,17 @@ function RunningAuction({
       setRefusal(await onBid(amount));
     });
   };
+  // Cancel last offer: only the room master, only while the offer was read from the chat. One press, no dialog:
+  // the countdown is running. aria-disabled (not disabled) while waiting, so keyboard focus stays on the button.
+  const [cancelling, startCancelling] = useTransition();
+  const [cancelRefusal, setCancelRefusal] = useState<string | null>(null);
+  // Not once the countdown reaches 0 or a read holds the sale: the server refuses it then (no_auction).
+  const canCancel = isMaster && auction.offerFrom === "chat" && seconds > 0 && !auction.reading;
+  const cancel = () => {
+    if (cancelling) return;
+    setCancelRefusal(null);
+    startCancelling(async () => setCancelRefusal(await onCancel()));
+  };
   const cant =
     mine?.status === "done"
       ? `You have ${mine.cards} cards: you're done for this game`
@@ -220,7 +238,9 @@ function RunningAuction({
           : null;
   // The smallest offer: one more than the current one, or the starting price while nobody has offered.
   const smallest = held.offer === null ? item.startingPrice : held.offer + 1;
-  const urgent = seconds <= 3;
+  // The countdown ended but the sale waits for messages still being read: the server holds it, so say so instead of 0.
+  const reading = auction.reading && seconds === 0;
+  const urgent = seconds <= 3 && !reading;
   return (
     <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
       {/* The art is decorative: the name next to it is the content. 360x504 files, shown at half size. */}
@@ -252,22 +272,35 @@ function RunningAuction({
               </p>
             </>
           )}
+          {canCancel && (
+            <button type="button" onClick={cancel} aria-disabled={cancelling} className={`${secondaryButton} mt-3 px-4 text-sm aria-disabled:opacity-60`}>
+              {cancelling ? "Cancelling…" : "Cancel last offer"}
+            </button>
+          )}
+          {/* Always mounted, so a refusal is announced when it appears. */}
+          <p role="status" className="mt-2 break-words text-sm font-semibold text-danger empty:hidden">
+            {cancelRefusal}
+          </p>
         </div>
         {/* Coral is the countdown's color. The last seconds say so in words too. role=timer isn't announced on each tick. */}
         <div className="flex items-center gap-3">
           <div
             role="timer"
-            aria-label={`${seconds} ${seconds === 1 ? "second" : "seconds"} left`}
+            aria-label={reading ? "Reading the last messages" : `${seconds} ${seconds === 1 ? "second" : "seconds"} left`}
             className={`flex size-24 shrink-0 flex-col items-center justify-center rounded-full border-b-[6px] border-coral-ledge bg-coral text-ink ${urgent ? "ring-4 ring-ink motion-safe:animate-pulse" : ""}`}
           >
             <span aria-hidden="true" className="font-display text-4xl font-bold leading-none">
-              {seconds}
+              {reading ? "…" : seconds}
             </span>
             <span aria-hidden="true" className="text-xs font-bold">
-              {seconds === 1 ? "second" : "seconds"}
+              {reading ? "waiting" : seconds === 1 ? "second" : "seconds"}
             </span>
           </div>
           {urgent && <p className="font-display text-lg font-bold text-ink">Hurry, almost over!</p>}
+          {/* Always mounted, so screen readers announce it when it appears. */}
+          <p role="status" className="min-w-0 break-words font-display text-lg font-bold text-ink empty:hidden">
+            {reading ? "Reading the last messages…" : null}
+          </p>
         </div>
         {/* Always mounted, so a refusal is announced when it appears. */}
         {/* Each line replaces the bid box: why we can't bid. */}

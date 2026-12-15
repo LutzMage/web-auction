@@ -17,7 +17,7 @@ export type TurnOutcome = "started" | "finished" | "none";
  * wait, FOR UPDATE reads master_id as committed, so a master who has just handed over the role is refused.
  * Null unless the caller is seated there and is its master.
  */
-async function lockAsMaster(tx: Tx, callerId: string): Promise<string | null> {
+export async function lockAsMaster(tx: Tx, callerId: string): Promise<string | null> {
   const [room] = await tx
     .select({ id: rooms.id, masterId: rooms.masterId })
     .from(roomMembers)
